@@ -19,6 +19,7 @@ import { effectivePolicy } from './modes';
 import type { ProviderHolds } from './provider-failover';
 import type { LearningTicket } from './provider-learning';
 import type {
+  ModelDefinition,
   RoutePair,
   RouterActivity,
   RouterConfig,
@@ -89,6 +90,32 @@ export const createRequestEconomics = (input: RequestFacts) => {
     const model = input.find(provider, id);
     return model?.provider === provider && model.id === id ? model : undefined;
   };
+  const findPair = (pair: RoutePair) => {
+    const { provider, modelId } = parseCanonicalModelRef(pair.model);
+    return find(provider, modelId);
+  };
+  // Pi resolves a virtual entry only after dispatch. Project the strictest
+  // applicable Auto rule onto the opaque entry, including for Shadow/replay.
+  const autoUseFor = (
+    model: Model<Api>,
+    mode: RouterMode,
+    declared: ModelDefinition['autoUse'],
+  ): ModelDefinition['autoUse'] => {
+    if (model.api !== 'pi-virtual') return declared;
+    const definitions = Object.values(config.models ?? {});
+    if (
+      definitions.some(
+        (entry) =>
+          entry.autoUse?.[mode] === 'excluded' ||
+          (profile.coldCreditCapUsd !== undefined &&
+            entry.billing === 'credits'),
+      )
+    )
+      return { ...declared, [mode]: 'excluded' };
+    if (definitions.some((entry) => entry.autoUse?.[mode] === 'recovery-only'))
+      return { ...declared, [mode]: 'recovery-only' };
+    return declared;
+  };
   const ratingFor = (pair: RoutePair, activity: RouterActivity | undefined) =>
     resolveCapability({
       model: pair.model,
@@ -114,8 +141,7 @@ export const createRequestEconomics = (input: RequestFacts) => {
     activity?: RouterActivity,
     options?: { live?: Model<Api> | undefined; compare?: boolean | undefined },
   ) => {
-    const { provider, modelId } = parseCanonicalModelRef(pair.model);
-    const model = options?.live ?? find(provider, modelId);
+    const model = options?.live ?? findPair(pair);
     if (!model) return;
     const policy = effectivePolicy(config, mode, profile);
     const workload = {
@@ -142,8 +168,7 @@ export const createRequestEconomics = (input: RequestFacts) => {
     };
     let current: PriceCandidate | undefined;
     if (options?.compare && incumbent) {
-      const ref = parseCanonicalModelRef(incumbent.model);
-      const previousModel = find(ref.provider, ref.modelId);
+      const previousModel = findPair(incumbent);
       if (previousModel)
         current = {
           ...priceCandidate(incumbent, previousModel),
@@ -155,7 +180,9 @@ export const createRequestEconomics = (input: RequestFacts) => {
     const price = comparison?.move ?? priceHorizon(proposed, workload);
     const facts = {
       billing: proposed.billing,
-      autoUse: structuredClone(modelMetadata(config, pair.model)?.autoUse),
+      autoUse: structuredClone(
+        autoUseFor(model, mode, modelMetadata(config, pair.model)?.autoUse),
+      ),
       quotaHeld: !!holds?.lookup(config, pair.model),
       warm: proposed.reuse.readTokens > 0,
       coldFirstUsd: price?.coldUsd,
@@ -180,13 +207,25 @@ export const createRequestEconomics = (input: RequestFacts) => {
       holds?.lookup(config, pair.model)
     )
       return false;
+    const model = live ?? findPair(pair);
+    if (
+      !model ||
+      (model.api === 'pi-virtual' &&
+        Object.values(config.models ?? {}).some(
+          (entry) => entry.requiresOwnHistory,
+        ))
+    )
+      return false;
     if (engine !== 'auto') return true;
     const metadata = modelMetadata(config, pair.model);
     const cap = profile.coldCreditCapUsd;
     const facts =
       metadata?.billing === 'credits' && cap !== undefined
-        ? quote(pair, mode, activity, { live })?.facts
-        : { autoUse: metadata?.autoUse, billing: metadata?.billing };
+        ? quote(pair, mode, activity, { live: model })?.facts
+        : {
+            autoUse: autoUseFor(model, mode, metadata?.autoUse),
+            billing: metadata?.billing,
+          };
     return !!facts && !autoRestriction(facts, mode, recovery, cap);
   };
   return { admit, quote, targetFor, find, now };

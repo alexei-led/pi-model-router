@@ -1020,27 +1020,39 @@ describe('matrix and dispatch boundaries', () => {
     );
   });
 
-  it('admits recovery-only on an actual repeated failure, not an ordinary retry or a pin', async () => {
-    const s = fixture();
-    s.profile.baselineTier = 'low';
-    required(s.modelsByName.primary).autoUse = { balanced: 'recovery-only' };
-    delete required(s.profile.medium).fallbacks;
-    const context = userContext();
-    for (const [index, toolName] of ['read', 'edit', 'read'].entries())
-      context.messages.push({
-        role: 'toolResult',
-        toolName,
-        toolCallId: String(index),
-        isError: toolName === 'read',
-        timestamp: index + 2,
-        content: [{ type: 'text', text: 'same failure' }],
-      });
-    const { result } = await consume(s.stream(context));
-    expect(result.model).toBe('primary');
-    expect(s.decision().reasonCode).toBe('escalation');
-    expect(s.snapshot().input.bypass).toBe('recovery');
-    expect(s.classify).not.toHaveBeenCalled();
-  });
+  it.each(['physical', 'virtual'])(
+    'admits a %s target under recovery-only on an actual repeated failure',
+    async (kind) => {
+      const s = fixture();
+      s.profile.baselineTier = 'low';
+      if (kind === 'virtual') {
+        required(s.registry.find('test', 'primary')).api = 'pi-virtual';
+        s.modelsByName.other = {
+          model: 'other/physical',
+          autoUse: { balanced: 'recovery-only' },
+        };
+      } else
+        required(s.modelsByName.primary).autoUse = {
+          balanced: 'recovery-only',
+        };
+      delete required(s.profile.medium).fallbacks;
+      const context = userContext();
+      for (const [index, toolName] of ['read', 'edit', 'read'].entries())
+        context.messages.push({
+          role: 'toolResult',
+          toolName,
+          toolCallId: String(index),
+          isError: toolName === 'read',
+          timestamp: index + 2,
+          content: [{ type: 'text', text: 'same failure' }],
+        });
+      const { result } = await consume(s.stream(context));
+      expect(result.model).toBe('primary');
+      expect(s.decision().reasonCode).toBe('escalation');
+      expect(s.snapshot().input.bypass).toBe('recovery');
+      expect(s.classify).not.toHaveBeenCalled();
+    },
+  );
 
   it('preserves signed Google history even on an invalid continuation and refuses an excluded signed model', async () => {
     const s = fixture();
