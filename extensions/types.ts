@@ -7,6 +7,7 @@ import type {
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { EngineSnapshot } from './engine/snapshot';
 import type { DecisionObservation } from './observability/records';
+import type { DecisionStats } from './observability/stats';
 
 // Descending routing complexity; all tier iteration and ranking derives here.
 export const ROUTER_TIERS = ['high', 'medium', 'low', 'micro'] as const;
@@ -565,7 +566,7 @@ export interface RoutingDecision {
   isClassifier?: boolean | undefined;
   isFallback?: boolean | undefined;
   isBudgetForced?: boolean | undefined;
-  /** Every model in the generation chain failed; no content was produced. */
+  /** No successful terminal generation, including an error after visible content. */
   isGenerationFailed?: boolean | undefined;
 }
 
@@ -905,7 +906,25 @@ export interface RouterUIPendingControls {
   /** Policy layers at queue time; policy edits conflict only when these change, not the mode. */
   policyLayers: string;
 }
-export interface RouterUIRuntimeState {
+/** Runtime only; the deadline can be infinite for an unresolved billing block. */
+export interface RouterHold {
+  scope: string;
+  kind: 'capacity' | 'quota' | 'billing';
+  until: number;
+  resetKnown: boolean;
+  streak: number;
+}
+
+export interface RouterRuntimeObservations {
+  readonly activeHolds: readonly RouterHold[];
+  readonly decisionStats: DecisionStats;
+  readonly replaySize: number;
+}
+
+export interface RouterUIRuntimeState
+  extends Partial<RouterRuntimeObservations> {
+  engineOverride?: RoutingEngine | undefined;
+  readonly resetProviderLearning?: (() => void) | undefined;
   currentConfig: RouterConfig;
   readonly accumulatedCost?: number | undefined;
   readonly selectedProfile: string | undefined;

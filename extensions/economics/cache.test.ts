@@ -51,6 +51,20 @@ const setup = (target = base) => {
 };
 
 describe('cachePolicy and scope', () => {
+  it('withholds partial mixed-duration loss attribution but still prices all writes against reads', () => {
+    const tracker = createCacheTracker();
+    tracker.begin(request).complete({ ...success, prefixTokens: 400 });
+    const loss = tracker
+      .begin(request)
+      .complete({ ...success, cacheWrite1h: 250 });
+    expect(loss?.tokens).toBe(100);
+    expect(loss?.lossUsd).toBeUndefined();
+    expect(loss?.writePremiumUsd).toBeCloseTo(
+      (250 * 4 + 250 * 2.5 - 500 * 0.1) / 1_000_000,
+      10,
+    );
+  });
+
   it('uses seconds from the exact Pi retention, bounded by declared TTL', () => {
     expect(cachePolicy(base).lifetimeMs).toBe(5_000);
     expect(cachePolicy({ ...base, retention: 'long' }).lifetimeMs).toBe(60_000);

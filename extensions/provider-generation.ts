@@ -13,6 +13,7 @@ import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { extractTextFromContent, responseModelDiffers } from './context';
 import { isThinkingLevel, parseCanonicalModelRef } from './domain';
 import { observeGeneration, repriceTokens } from './economics';
+import { modelMetadata } from './model-metadata';
 import {
   describeHold,
   observeDelegateFailure,
@@ -21,7 +22,7 @@ import {
 import type { PreparedRouterRequest } from './provider-request';
 import type { ProviderTurnCache } from './provider-turns';
 import { currentPlanPairs, routeContextWindow, routeThinking } from './routing';
-import type { RouterRequestObservation } from './types';
+import type { Billing, RouterRequestObservation } from './types';
 
 type GenerationRegistry = Pick<
   ExtensionContext['modelRegistry'],
@@ -81,6 +82,8 @@ interface DelegateAttemptInput {
   input: GenerationInput;
   target: { provider: string; modelId: string };
   targetModel: Model<Api>;
+  billing: Billing | undefined;
+  effortOverride: boolean;
   modelRef: string;
   index: number;
   routedTargetLabel: string;
@@ -264,6 +267,9 @@ const processAttemptEvent = (
       reportedCostUsd: state.reportedCostUsd,
     });
     if (decision.generation) {
+      decision.generation.billing = attempt.billing;
+      decision.generation.quotaHeld = request.quotaHeld;
+      decision.generation.effortOverride = attempt.effortOverride;
       const reported = registeredResponseId(
         message,
         targetModel,
@@ -321,7 +327,12 @@ const processAttemptEvent = (
   }
   if (event.type === 'done' || event.type === 'error') {
     state.terminalReceived = true;
-    state.generationSucceeded = event.type === 'done';
+    state.generationSucceeded =
+      event.type === 'done' &&
+      event.message.stopReason !== 'aborted' &&
+      event.message.stopReason !== 'error';
+    if (event.type === 'done' && event.message.stopReason === 'aborted')
+      state.generationAborted = true;
     state.terminalEvent = event;
     updateDecisionForTarget(
       decision,
@@ -453,7 +464,11 @@ const runDelegateAttempt = async (
             },
           };
         }
-      } else if (!state.modelMismatch && input.request.current())
+      } else if (
+        state.generationSucceeded &&
+        !state.modelMismatch &&
+        input.request.current()
+      )
         input.holds.success(modelRef, startedAt, input.request.config);
     }
     return { status: 'terminal', state };
@@ -588,6 +603,10 @@ export const runGenerationAttempts = async (
 
         const hold = input.holds.lookup(request.config, modelRef);
         if (hold) {
+          if (hold.kind === 'quota') {
+            request.quotaHeld = true;
+            if (decision.generation) decision.generation.quotaHeld = true;
+          }
           blocked.add(`${hold.scope}: ${describeHold(hold)}`);
           continue;
         }
@@ -647,6 +666,8 @@ export const runGenerationAttempts = async (
           input,
           target: { provider, modelId },
           targetModel: live,
+          billing: modelMetadata(request.config, modelRef)?.billing,
+          effortOverride: request.thinkingOverrides?.[pair.tier] !== undefined,
           modelRef,
           index,
           routedTargetLabel,
@@ -713,6 +734,7 @@ export const runGenerationAttempts = async (
         generationAborted,
       );
     if (
+      generationSucceeded &&
       terminalEvent.type === 'done' &&
       completedTarget &&
       !input.options?.signal?.aborted &&

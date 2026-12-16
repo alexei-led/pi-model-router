@@ -2,6 +2,8 @@ import type { CacheRetention, Context } from '@earendil-works/pi-ai';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizeConfig } from './config';
 import { selectEngineRoute } from './engine/selection';
+import { routerReplay } from './observability/replay';
+import { aggregateDecisions } from './observability/stats';
 import { snapshotDecision } from './state';
 import {
   consume,
@@ -17,7 +19,7 @@ import {
   setup,
   userContext,
 } from './test/provider-harness';
-import type { RoutingEngine } from './types';
+import type { RoutingDecision, RoutingEngine } from './types';
 
 const fixture = (engine: RoutingEngine = 'auto') => {
   const s = setup();
@@ -214,6 +216,51 @@ describe('profile engine binding', () => {
 });
 
 describe('successful native evidence', () => {
+  it.each(['begin', 'record'])(
+    'keeps the native result if replay %s throws',
+    async (stage) => {
+      const s = fixture();
+      const fail = () => {
+        throw new Error('PRIVATE-observer');
+      };
+      Object.assign(s.actions, {
+        beginReplay: stage === 'begin' ? fail : () => fail,
+      });
+      expect((await s.turn()).stopReason).toBe('stop');
+      expect(s.classify).toHaveBeenCalledOnce();
+      expect(s.delegate).toHaveBeenCalledOnce();
+      expect(s.decision().generation?.reportedCostUsd).toBe(0.01);
+    },
+  );
+
+  it('retains a catalog premium over reads including Pi long writes without changing usage totals', async () => {
+    const s = fixture();
+    s.delegate.mockReturnValueOnce(
+      events({
+        type: 'done',
+        reason: 'stop',
+        message: message({
+          usage: {
+            ...message().usage,
+            cacheWrite: 100,
+            cacheWrite1h: 80,
+            totalTokens: 102,
+          },
+        }),
+      }),
+    );
+    await s.turn();
+    const saved = snapshotDecision(s.decision());
+    const premium = (80 * 8 + 20 * 5 - 100 * 0.4) / 1_000_000;
+    expect(saved.observation?.writePremiumUsd).toBeCloseTo(premium, 10);
+    expect(saved.observation?.lossUsd).toBe(0);
+    expect(aggregateDecisions([saved]).cache.writePremium.usd).toBeCloseTo(
+      premium,
+      10,
+    );
+    expect(saved.generation?.reportedCostUsd).toBe(0.01);
+  });
+
   it('gates upgrades using fresh accepted votes and counts only completed generations', async () => {
     const s = fixture();
     expect((await s.turn()).model).toBe('primary');
@@ -346,6 +393,8 @@ describe('successful native evidence', () => {
     async (change) => {
       const s = fixture();
       const controller = new AbortController();
+      const record = vi.fn();
+      Object.assign(s.actions, { beginReplay: () => record });
       s.delegate.mockImplementationOnce(() => {
         if (change === 'reset') required(s.state.resetProviderLearning)();
         if (change === 'branch') s.native.branch = ['sibling'];
@@ -360,6 +409,7 @@ describe('successful native evidence', () => {
       const { result } = await consume(s.stream(context, controller.signal));
       if (change === 'abort') expect(result.stopReason).toBe('aborted');
       if (change === 'failed') expect(result.stopReason).toBe('error');
+      expect(record).not.toHaveBeenCalled();
       s.native.branch = ['root'];
       delete s.config.sessionPolicy;
       s.history.messages.push(...context.messages, message());
@@ -656,6 +706,38 @@ const reviewLoop = () => {
 };
 
 describe('background review movement', () => {
+  it('captures one selector input per completed generation, not reviews or retries', async () => {
+    const s = reviewLoop();
+    const recorder = routerReplay.createRecorder();
+    Object.assign(s.actions, {
+      beginReplay: () => (decision: RoutingDecision) =>
+        recorder.record(decision.engine, decision),
+    });
+    await s.advance();
+    s.delegate.mockReturnValueOnce(failure());
+    await s.advance();
+    await s.waitForReviews(1);
+    await s.advance();
+    expect(s.delegate).toHaveBeenCalledTimes(4);
+    expect(s.classify).toHaveBeenCalledTimes(2);
+    const replay = routerReplay.compare(recorder.encode());
+    expect(replay.steps.map((step) => step.matchesRecorded)).toEqual([
+      true,
+      true,
+      true,
+    ]);
+    expect(replay.steps[1]?.interventions.fallback).toBe(true);
+    const records = s.actions.recordDebugDecision.mock.calls.map(([entry]) =>
+      snapshotDecision(entry),
+    );
+    expect(aggregateDecisions(records)).toMatchObject({
+      decisions: 3,
+      reviews: 1,
+      classifier: { operations: 2 },
+      generation: { multipleAttempts: 1 },
+    });
+  });
+
   it('uses one vote per accepted review, preserves it on reuse, and counts generation dwell instead of reviews', async () => {
     const s = reviewLoop();
     expect((await s.advance()).model).toBe('primary');

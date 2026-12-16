@@ -7,7 +7,10 @@ import type {
 import { registerCommands } from './commands';
 import { loadRouterConfig, profileNames, resolveProfileName } from './config';
 import { MAX_DEBUG_HISTORY } from './constants';
+import { aggregateDecisions } from './observability/stats';
 import { registerRouterProvider } from './provider';
+import type { ProviderHolds } from './provider-failover';
+import { createRuntimeReplay } from './provider-replay';
 import { effortAdjustments, preservesRouteCoverage } from './routing';
 import {
   buildPersistedState,
@@ -55,6 +58,12 @@ const routerExtension = (pi: ExtensionAPI) => {
   let modeOverride: RouterMode | undefined;
   let engineOverride: RoutingEngine | undefined;
   let resetProviderLearning: (() => void) | undefined;
+  let getActiveHolds: ProviderHolds['activeHolds'] | undefined;
+  const replay = createRuntimeReplay();
+  const resetObservations = () => {
+    replay.reset();
+    if (lastDecision?.engine) lastDecision = snapshotDecision(lastDecision);
+  };
   let debugHistory: RoutingDecision[] = [];
   let lastNonRouterModel: string | undefined;
   let accumulatedCost = 0;
@@ -98,6 +107,7 @@ const routerExtension = (pi: ExtensionAPI) => {
       return currentConfig;
     },
     set currentConfig(value: RouterConfig) {
+      if (value !== currentConfig) resetObservations();
       currentConfig = value;
     },
     get currentModelRegistry() {
@@ -131,7 +141,24 @@ const routerExtension = (pi: ExtensionAPI) => {
       return resetProviderLearning;
     },
     set resetProviderLearning(value: (() => void) | undefined) {
-      resetProviderLearning = value;
+      resetProviderLearning =
+        value &&
+        (() => {
+          resetObservations();
+          value();
+        });
+    },
+    set getActiveHolds(value: ProviderHolds['activeHolds'] | undefined) {
+      getActiveHolds = value;
+    },
+    get activeHolds() {
+      return getActiveHolds?.() ?? [];
+    },
+    get decisionStats() {
+      return aggregateDecisions(debugHistory);
+    },
+    get replaySize() {
+      return replay.size;
     },
     get engineOverride() {
       return engineOverride;
@@ -144,6 +171,7 @@ const routerExtension = (pi: ExtensionAPI) => {
       return modeOverride;
     },
     set modeOverride(value: RouterMode | undefined) {
+      if (value !== modeOverride) resetObservations();
       modeOverride = value;
     },
     get accumulatedCost() {
@@ -156,6 +184,7 @@ const routerExtension = (pi: ExtensionAPI) => {
       return debugEnabled;
     },
     set debugEnabled(value: boolean) {
+      if (!value) replay.reset();
       debugEnabled = value;
     },
     get widgetEnabled() {
@@ -231,6 +260,7 @@ const routerExtension = (pi: ExtensionAPI) => {
   };
 
   const persistState = () => {
+    if (lastExtensionContext && !ownsContext(lastExtensionContext)) return;
     const state = buildPersistedState({
       routerEnabled,
       selectedProfile,
@@ -270,7 +300,18 @@ const routerExtension = (pi: ExtensionAPI) => {
 
   const actions = {
     persistState,
+    exportReplay: (ctx: ExtensionContext, path: string) => {
+      if (
+        !debugEnabled ||
+        !ownerSessionId ||
+        !ownsContext(ctx) ||
+        ownerController.signal.aborted
+      )
+        throw new Error('No router replay captures.');
+      return replay.export(ctx.sessionManager, path);
+    },
     clearDebugHistory: (ctx: ExtensionContext) => {
+      replay.reset();
       debugHistory = [];
       persistState();
       actions.updateStatus(ctx);
@@ -292,6 +333,7 @@ const routerExtension = (pi: ExtensionAPI) => {
       requestEpoch += 1;
       isInternalModelSwitch = false;
       pendingThinkingChanges.length = 0;
+      resetObservations();
       routerUI.reset();
       const loaded = loadRouterConfig(currentCwd);
       currentConfig = loaded.config;
@@ -370,6 +412,10 @@ const routerExtension = (pi: ExtensionAPI) => {
         updateStatus: actions.updateStatus,
         syncPiThinkingLevel: setThinkingLevelInternally,
         beginRequest: routerUI.beginRequest,
+        beginReplay: () =>
+          debugEnabled && ownerSessionId && lastExtensionContext
+            ? replay.begin(lastExtensionContext.sessionManager, ownerSessionId)
+            : undefined,
       });
     },
   };
@@ -402,13 +448,41 @@ const routerExtension = (pi: ExtensionAPI) => {
     }
     debugEnabled = savedState.debugEnabled ?? debugEnabled;
     widgetEnabled = savedState.widgetEnabled ?? widgetEnabled;
-    debugHistory = savedState.debugHistory
-      ? savedState.debugHistory.map(snapshotDecision).slice(-MAX_DEBUG_HISTORY)
-      : [];
     if (!hasExplicitStartupModel) {
       lastNonRouterModel = savedState.lastNonRouterModel ?? lastNonRouterModel;
     }
     accumulatedCost = savedState.accumulatedCost ?? 0;
+  };
+
+  const restoreBranchObservations = (
+    ctx: ExtensionContext,
+    allowLegacy: boolean,
+    hasExplicitStartupModel = false,
+  ) => {
+    const savedState = ctx.sessionManager
+      .getBranch()
+      .map((entry) =>
+        entry.type === 'custom' && entry.customType === 'router-state'
+          ? entry.data
+          : undefined,
+      )
+      .findLast(
+        (value): value is RouterPersistedState =>
+          isRouterPersistedState(value) &&
+          (value.ownerSessionId === undefined
+            ? allowLegacy
+            : value.ownerSessionId === ownerSessionId),
+      );
+
+    debugHistory =
+      savedState?.debugHistory
+        ?.slice(-MAX_DEBUG_HISTORY)
+        .map(snapshotDecision) ?? [];
+    lastDecision =
+      !hasExplicitStartupModel && savedState?.lastDecision
+        ? snapshotDecision(savedState.lastDecision)
+        : undefined;
+    return savedState;
   };
 
   const restoreStateFromSession = async (
@@ -466,27 +540,14 @@ const routerExtension = (pi: ExtensionAPI) => {
     await actions.ensureValidActiveRouterProfile(ctx);
     if (restoringEpoch !== requestEpoch || !ownsContext(ctx)) return;
 
-    const savedState = ctx.sessionManager
-      .getBranch()
-      .map((entry) =>
-        entry.type === 'custom' && entry.customType === 'router-state'
-          ? entry.data
-          : undefined,
-      )
-      .findLast(
-        (value): value is RouterPersistedState =>
-          isRouterPersistedState(value) &&
-          (value.ownerSessionId === undefined
-            ? startReason !== 'fork'
-            : value.ownerSessionId === ownerSessionId),
-      );
+    const savedState = restoreBranchObservations(
+      ctx,
+      startReason !== 'fork' && startReason !== 'new',
+      hasExplicitStartupModel,
+    );
 
     if (savedState) {
       restorePersistedControls(savedState, hasExplicitStartupModel);
-      if (!hasExplicitStartupModel)
-        lastDecision = savedState.lastDecision
-          ? snapshotDecision(savedState.lastDecision)
-          : undefined;
     } else if (
       ctx.model?.provider === 'router' &&
       (startReason === 'startup' || startReason === 'new') &&
@@ -513,9 +574,9 @@ const routerExtension = (pi: ExtensionAPI) => {
             'warning',
           );
           routerEnabled = false;
-        } else if (lastDecision) {
+        } else if (runtimeState.lastDecision) {
           // Sync pi's thinking level display with the router's last decision
-          setThinkingLevelInternally(lastDecision.thinking);
+          setThinkingLevelInternally(runtimeState.lastDecision.thinking);
         }
       } else {
         ctx.ui.notify(
@@ -603,6 +664,10 @@ const routerExtension = (pi: ExtensionAPI) => {
     ownerController.abort();
     ownerController = new AbortController();
     requestEpoch += 1;
+    resetObservations();
+    lastPersistedSnapshot = undefined;
+    lastExtensionContext = ctx;
+    restoreBranchObservations(ctx, !ownerSessionId);
     routerUI.reset();
     actions.registerRouterProvider();
   });
@@ -610,6 +675,8 @@ const routerExtension = (pi: ExtensionAPI) => {
     if (!ownsContext(ctx)) return;
     ownerController.abort();
     requestEpoch += 1;
+    resetObservations();
+    getActiveHolds = undefined;
     routerUI.reset();
   });
 

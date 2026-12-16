@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { AssistantMessage, Context } from '@earendil-works/pi-ai';
+import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { responseModelDiffers } from './context';
 import { type CacheTarget, createCacheTracker } from './economics/cache';
 import type { EngineVotes } from './engine/selection';
@@ -9,6 +10,15 @@ import type {
   RouterActivity,
   RouterConfig,
 } from './types';
+
+export const branchIds = (
+  entries: ReturnType<ExtensionContext['sessionManager']['getBranch']>,
+) =>
+  entries
+    .filter(
+      (entry) => entry.type !== 'custom' || entry.customType !== 'router-state',
+    )
+    .map((entry) => entry.id);
 
 export const opaqueId = (value: unknown): string =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 24);
@@ -135,6 +145,7 @@ export const createProviderLearning = () => {
       }
       const loss = observation.complete({
         status: 'success',
+        cacheWrite1h: message.usage.cacheWrite1h,
         target,
         generation,
         nowMs: success.nowMs,
@@ -165,6 +176,9 @@ export const createProviderLearning = () => {
       return loss;
     };
     return {
+      get active() {
+        return ticket === sequence;
+      },
       get incumbent() {
         return ticket === sequence ? incumbent : undefined;
       },

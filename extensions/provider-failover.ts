@@ -1,6 +1,6 @@
 import type { Api, SimpleStreamOptions } from '@earendil-works/pi-ai';
 import { canonicalModelIdentity } from './model-metadata';
-import type { RouterConfig } from './types';
+import type { RouterConfig, RouterHold } from './types';
 
 const MINUTE = 60_000;
 const MAX_HOLDS = 128;
@@ -21,14 +21,6 @@ interface Evidence {
   sharedWindow: boolean;
   modelReset: number | undefined;
   planReset: number | undefined;
-}
-
-interface Hold {
-  scope: string;
-  kind: 'capacity' | 'quota' | 'billing';
-  until: number;
-  resetKnown: boolean;
-  streak: number;
 }
 
 const future = (time: number, now: number): number | undefined =>
@@ -220,7 +212,7 @@ const quotaGroupsFor = (config: RouterConfig, model: string) => {
   return [...groups].sort((a, b) => a.localeCompare(b));
 };
 
-export const describeHold = (hold: Hold): string => {
+export const describeHold = (hold: RouterHold): string => {
   if (hold.kind === 'billing')
     return hold.resetKnown
       ? `billing blocked until ${new Date(hold.until).toISOString()}`
@@ -234,16 +226,18 @@ export const describeHold = (hold: Hold): string => {
 
 const modelKey = (ref: string) => `model:${ref}`;
 const groupKey = (group: string) => `quota:${group}`;
-const later = (first: Hold | undefined, second: Hold | undefined) =>
-  first && (!second || first.until >= second.until) ? first : second;
+const later = (
+  first: RouterHold | undefined,
+  second: RouterHold | undefined,
+) => (first && (!second || first.until >= second.until) ? first : second);
 
 export const createProviderHolds = (now = Date.now) => {
-  const holds = new Map<string, Hold>();
+  const holds = new Map<string, RouterHold>();
   const active = (key: string) => {
     const hold = holds.get(key);
     return hold && hold.until > now() ? hold : undefined;
   };
-  const write = (key: string, hold: Hold, time: number) => {
+  const write = (key: string, hold: RouterHold, time: number) => {
     const running = holds.get(key);
     if (running && running.until > time && running.until >= hold.until)
       return running;
@@ -255,6 +249,12 @@ export const createProviderHolds = (now = Date.now) => {
   };
   return {
     now,
+    activeHolds: () => {
+      const time = now();
+      return [...holds.values()]
+        .filter((hold) => hold.until > time)
+        .map((hold) => ({ ...hold }));
+    },
     lookup: (config: RouterConfig, ref: string) => {
       const model = canonicalModelIdentity(config, ref);
       let hold = active(modelKey(model));
@@ -286,7 +286,7 @@ export const createProviderHolds = (now = Date.now) => {
       // Each group has its own deadline and recovery streak. Never substitute
       // an arbitrary group name for a model with disputed membership.
       const scope = groups.length > 1 ? 'Shared quota' : (groups[0] ?? model);
-      let hold: Hold | undefined;
+      let hold: RouterHold | undefined;
       for (const key of groups.length
         ? groups.map(groupKey)
         : [modelKey(model)]) {

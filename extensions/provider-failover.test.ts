@@ -5,11 +5,13 @@ import {
 import { streamSimple as streamAnthropic } from '@earendil-works/pi-ai/api/anthropic-messages';
 import { afterEach, expect, it, vi } from 'vitest';
 import { normalizeConfig } from './config';
+import { aggregateDecisions } from './observability/stats';
 import {
   createProviderHolds,
   observeDelegateFailure,
 } from './provider-failover';
-import { consume, events, message, model } from './test/fixtures';
+import { snapshotDecision } from './state';
+import { consume, events, message, model, required } from './test/fixtures';
 import { setup, userContext } from './test/provider-harness';
 
 const fixture = () => {
@@ -78,6 +80,62 @@ it('uses an independent fallback until the shared Claude window resets', async (
   expect(s.calls()).toEqual(['opus', 'sol', 'sol']);
   vi.setSystemTime(reset);
   expect((await s.result(3)).result.model).toBe('opus');
+});
+
+it('counts only quota exclusions, observes the actual fallback and exposes detached unexpired holds', async () => {
+  const now = clock();
+  const s = fixture();
+  required(s.state.currentConfig.models).alternate = {
+    model: 'openai-work/sol',
+    billing: 'credits',
+  };
+  s.state.thinkingByProfile.balanced = { medium: 'low' };
+  s.delegate.mockReturnValueOnce(
+    events(
+      rejected('429 {"code":"subscription_sharing_usage_limit_exceeded"}'),
+    ),
+  );
+  await s.result(1);
+  const first = snapshotDecision(required(s.state.lastDecision));
+  expect(first.generation).toMatchObject({
+    billing: 'credits',
+    quotaHeld: true,
+    effortOverride: true,
+    attempts: 2,
+  });
+  expect(first.observation?.selectionMatched).toBe(false);
+  const holds = required(s.state.getActiveHolds);
+  expect(holds()).toMatchObject([{ kind: 'quota', scope: 'claude-plan' }]);
+  required(holds()[0]).until = 0;
+  delete s.state.thinkingByProfile.balanced;
+  await s.result(2);
+  const second = snapshotDecision(required(s.state.lastDecision));
+  expect(second.generation).toMatchObject({
+    billing: 'credits',
+    quotaHeld: true,
+    effortOverride: false,
+    attempts: 1,
+  });
+  expect(second.observation?.selectionMatched).toBe(true);
+  vi.setSystemTime(now + 15 * 60_000);
+  expect(holds()).toEqual([]);
+  s.delegate.mockReturnValueOnce(events(rejected('503 busy')));
+  await s.result(3);
+  await s.result(4);
+  const last = snapshotDecision(required(s.state.lastDecision));
+  expect(holds()).toMatchObject([{ kind: 'capacity' }]);
+  expect(last.generation?.quotaHeld).toBe(false);
+  expect(s.calls()).toEqual(['opus', 'sol', 'sol', 'opus', 'sonnet', 'sonnet']);
+  expect(aggregateDecisions([first, second, last])).toMatchObject({
+    quota: { observed: 3, held: 2 },
+    generation: {
+      byBilling: [
+        { key: 'unknown', known: 2 },
+        { key: 'credits', known: 1 },
+      ],
+    },
+    overrides: { effortObserved: 3, effort: 1 },
+  });
 });
 
 const conflictingAliases = (reverse: boolean) => {

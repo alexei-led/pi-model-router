@@ -14,6 +14,7 @@ import { modeForProfile } from './modes';
 import type { ProviderHolds } from './provider-failover';
 import type { GenerationOutcome } from './provider-generation';
 import { runGenerationAttempts } from './provider-generation';
+import { branchIds } from './provider-learning';
 import {
   createRouterRequestIdentity,
   prepareRouterRequest,
@@ -70,6 +71,7 @@ interface ProviderStreamActions {
 }
 
 interface RouterStreamInput {
+  recordReplay?: ((decision: RoutingDecision) => void) | undefined;
   registrationSignal?: AbortSignal;
   registrationEpoch?: number;
   model: Model<Api>;
@@ -116,15 +118,6 @@ export const waitForRegistry = async (
   }
   return undefined;
 };
-
-const branchIds = (
-  entries: ReturnType<RequestContext['sessionManager']['getBranch']>,
-) =>
-  entries
-    .filter(
-      (entry) => entry.type !== 'custom' || entry.customType !== 'router-state',
-    )
-    .map((entry) => entry.id);
 
 const prepareStreamRequest = async (
   input: ActiveRouterStreamInput,
@@ -225,6 +218,7 @@ const prepareStreamRequest = async (
     lastDecision: state.lastDecision,
     ...(options?.signal ? { signal: options.signal } : {}),
     cache,
+    recordReplay: input.recordReplay,
     onReview: (decision) => {
       if (!isNativeRequestCurrent() || state.currentConfig !== config) return;
       input.actions.recordDebugDecision(decision);
@@ -337,18 +331,21 @@ const startStream = (input: ActiveRouterStreamInput): void => {
         discardAdvice = () => cache.deleteAdvisedDecision(turn, config);
       });
       discardLearning = prepared.request.discard;
+      const previousDecision = input.state.lastDecision;
       const outcome = await runGeneration(input, prepared, observe);
       generationSucceeded = outcome.generationSucceeded;
+      const { decision } = prepared.request;
+      if (outcome.generationAborted || !prepared.request.current()) {
+        if (input.state.lastDecision === decision)
+          input.state.lastDecision = previousDecision;
+      } else {
+        if (!generationSucceeded) decision.isGenerationFailed = true;
+        actions.recordDebugDecision(decision);
+      }
       if (outcome.status === 'failed') {
         partialMessage = outcome.partialMessage;
-        if (outcome.exhausted)
-          actions.recordDebugDecision({
-            ...prepared.request.decision,
-            isGenerationFailed: true,
-          });
         throw outcome.error;
       }
-      actions.recordDebugDecision(prepared.request.decision);
       try {
         actions.persistState();
         persistenceCompleted = true;

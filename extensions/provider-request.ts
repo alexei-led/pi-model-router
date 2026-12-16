@@ -80,6 +80,7 @@ export interface RouterRequestIdentity {
 }
 
 export interface PreparedRouterRequest {
+  quotaHeld: boolean;
   admitAttempt: (pair: RoutePair, model: Model<Api>) => boolean;
   current: () => boolean;
   complete: (model: Model<Api>, message: AssistantMessage) => void;
@@ -124,6 +125,7 @@ interface RequestRouteInput {
   cache: ProviderTurnCache;
   goalScope?: GoalScope | undefined;
   onReview?: ((decision: RoutingDecision) => void) | undefined;
+  recordReplay?: ((decision: RoutingDecision) => void) | undefined;
 }
 
 const routingContext = (input: RequestRouteInput): Context => {
@@ -1269,9 +1271,16 @@ const dispatchPolicy = (
     admitAttempt: (pair: RoutePair, model: Model<Api>) =>
       economics.admit(pair, mode, recovery, model, bound.decision.activity),
     complete: (model: Model<Api>, message: AssistantMessage) => {
-      if (current() && basePolicy === policyKey())
-        bound.complete(model, message);
-      else ticket.complete();
+      if (!ticket.active || !current() || basePolicy !== policyKey()) {
+        ticket.complete();
+        return;
+      }
+      bound.complete(model, message);
+      try {
+        input.recordReplay?.(bound.decision);
+      } catch {
+        // A recorder failure cannot turn a completed reply into a retry.
+      }
     },
     discard: () => {
       if (input.identity.turn)
@@ -1362,6 +1371,7 @@ export const prepareRouterRequest = async (
     allowRecovery &&
     held.costRecovery === true &&
     recoveryScopeMatches(held.state, input, basePolicy);
+  let quotaHeld = false;
   const matrixFor = (
     tokens: number,
     mode = input.mode.mode,
@@ -1381,7 +1391,9 @@ export const prepareRouterRequest = async (
         budgetExceeded: budget,
         recoverCostHigh: recovering,
         admit: (pair) => {
-          if (input.holds?.lookup(input.config, pair.model)) blocked = true;
+          const hold = input.holds?.lookup(input.config, pair.model);
+          if (hold) blocked = true;
+          if (hold?.kind === 'quota') quotaHeld = true;
           return economics.admit(pair, mode, recovery);
         },
       },
@@ -1593,6 +1605,7 @@ export const prepareRouterRequest = async (
   selected.decision.generation = undefined;
   return {
     ...dispatchPolicy(input, routing, bound, mode, recovery, requestCount),
+    quotaHeld,
     notificationIndices: input.notificationIndices,
     profile: input.profile,
     ...(turn ? { turn } : {}),

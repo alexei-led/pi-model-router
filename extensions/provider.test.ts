@@ -649,6 +649,9 @@ describe('router provider', () => {
         expect.objectContaining({ stage: 'failed' }),
       );
       expect(s.actions.recordDebugDecision).toHaveBeenCalledOnce();
+      expect(
+        s.actions.recordDebugDecision.mock.calls[0]?.[0].isGenerationFailed,
+      ).toBe(true);
       expect(s.actions.persistState).toHaveBeenCalledOnce();
       expect(
         JSON.stringify(s.actions.recordDebugDecision.mock.calls),

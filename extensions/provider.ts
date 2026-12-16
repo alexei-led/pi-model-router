@@ -14,7 +14,7 @@ import type {
 import { profileNames, resolveContextWindow, resolveMaxTokens } from './config';
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS } from './constants';
 import { MAX_THINKING_LEVEL, parseCanonicalModelRef } from './domain';
-import { createProviderHolds } from './provider-failover';
+import { createProviderHolds, type ProviderHolds } from './provider-failover';
 import { startRouterProviderStream } from './provider-runtime';
 import { createProviderTurnCache } from './provider-turns';
 import { availableRoutePairs } from './routing';
@@ -69,6 +69,7 @@ export const registerRouterProvider = (
     /** Session-only overrides; absence restores profile policy. */
     readonly modeOverride?: RouterMode | undefined;
     readonly engineOverride?: RoutingEngine | undefined;
+    getActiveHolds?: ProviderHolds['activeHolds'] | undefined;
     resetProviderLearning?: (() => void) | undefined;
     accumulatedCost: number;
     readonly registryTimeoutMs?: number;
@@ -78,6 +79,7 @@ export const registerRouterProvider = (
     recordDebugDecision: (decision: RoutingDecision) => void;
     updateStatus: (ctx: ExtensionContext) => void;
     syncPiThinkingLevel: (level: ThinkingLevel) => void;
+    beginReplay?: () => ((decision: RoutingDecision) => void) | undefined;
     beginRequest?: (
       profile: string,
     ) => (event: RouterRequestObservation) => void;
@@ -173,6 +175,7 @@ export const registerRouterProvider = (
   registrationSignal.addEventListener('abort', turnCache.dispose, {
     once: true,
   });
+  state.getActiveHolds = holds.activeHolds;
   state.resetProviderLearning = () => {
     turnCache.learning.reset();
     turnCache.clearReviewsExcept(undefined);
@@ -194,7 +197,15 @@ export const registerRouterProvider = (
       options?: SimpleStreamOptions,
     ): AssistantMessageEventStream {
       const stream = createAssistantMessageEventStream();
+      let recordReplay: ((decision: RoutingDecision) => void) | undefined;
+      try {
+        if (!registrationSignal.aborted && !options?.signal?.aborted)
+          recordReplay = actions.beginReplay?.();
+      } catch {
+        // A stale observation context must not interrupt generation.
+      }
       startRouterProviderStream({
+        recordReplay,
         registrationSignal,
         ...(registrationEpoch !== undefined ? { registrationEpoch } : {}),
         model,

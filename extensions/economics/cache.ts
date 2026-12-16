@@ -209,6 +209,7 @@ const cacheLoss = (
   generation: GenerationDiagnostics,
   reusable: number,
   cause: CacheLoss['cause'],
+  longWrites = 0,
 ): CacheLoss => {
   const {
     inputTokens: input,
@@ -217,13 +218,24 @@ const cacheLoss = (
     outputTokens: output,
   } = generation;
   const tokens = Math.max(0, reusable - cacheRead);
-  const price = (writes: number, misses: number) =>
-    priceTokens(target.model, {
+  const price = (writes: number, misses: number) => {
+    if (!isCount(longWrites) || longWrites > cacheWrite) return;
+    // A partial loss cannot identify which writes were long-lived in a mixed batch.
+    if (
+      writes > 0 &&
+      writes < cacheWrite &&
+      longWrites > 0 &&
+      longWrites < cacheWrite
+    )
+      return;
+    return priceTokens(target.model, {
       input: input - misses,
       cacheRead: cacheRead + writes + misses,
       cacheWrite: cacheWrite - writes,
+      cacheWrite1h: Math.max(0, longWrites - writes),
       output,
     });
+  };
   const actual = price(0, 0);
   const premium = (alternative: number | undefined) =>
     actual === undefined || alternative === undefined
@@ -252,6 +264,7 @@ type CacheOutcome =
       generation: GenerationDiagnostics;
       nowMs: number;
       prefixTokens?: number | undefined;
+      cacheWrite1h?: number | undefined;
     };
 
 /** One tracker per runtime. Begin once per generation, not per candidate or retry. */
@@ -371,6 +384,7 @@ export const createCacheTracker = () => {
         generation,
         Math.max(baseline, reusableTokens),
         cause,
+        outcome.cacheWrite1h,
       );
       last = { key, provider: target.model.provider, id: target.model.id };
       entries.set(key, {

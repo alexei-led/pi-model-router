@@ -6,7 +6,15 @@ import { expect, it } from 'vitest';
 const root = fileURLToPath(new URL('.', import.meta.url));
 
 it('keeps routing policy free of host adapters and remote calls', () => {
-  const files = ['economics.ts', 'routing.ts', 'modes.ts', 'switch-policy.ts'];
+  const files = [
+    'economics.ts',
+    'routing.ts',
+    'modes.ts',
+    'switch-policy.ts',
+    'observability/records.ts',
+    'observability/stats.ts',
+    'observability/replay-format.ts',
+  ];
   for (const dir of ['engine', 'economics', 'evidence']) {
     const path = join(root, dir);
     if (!existsSync(path)) continue;
@@ -24,7 +32,7 @@ it('keeps routing policy free of host adapters and remote calls', () => {
       /\b(?:fetch|setTimeout|setInterval)\s*\(|\bprocess\.env\b/,
     );
     expect(source, file).not.toMatch(
-      /(?:from\s+|import\s*\()['"](?:node:(?:fs|child_process|https?)|(?:\.\.?\/)+(?:ui|provider|commands|classifier|state)\b)/,
+      /(?:from\s+|import\s*\()['"](?:node:(?:fs|child_process|https?)|(?:\.\.?\/)+(?:ui|provider|commands|classifier|state|observability|replay|runtime)\b)/,
     );
   }
 });
