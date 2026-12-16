@@ -80,6 +80,10 @@ interface RouterStreamInput {
   holds: ProviderHolds;
 }
 
+interface ActiveRouterStreamInput extends RouterStreamInput {
+  isCurrent: () => boolean;
+}
+
 interface PreparedStreamRequest {
   request: Awaited<ReturnType<typeof prepareRouterRequest>>;
   registry: NonNullable<ProviderStreamState['currentModelRegistry']>;
@@ -111,9 +115,18 @@ export const waitForRegistry = async (
   return undefined;
 };
 
+const branchIds = (
+  entries: ReturnType<RequestContext['sessionManager']['getBranch']>,
+) =>
+  entries
+    .filter(
+      (entry) => entry.type !== 'custom' || entry.customType !== 'router-state',
+    )
+    .map((entry) => entry.id);
+
 const prepareStreamRequest = async (
-  input: RouterStreamInput,
-  onTurnIdentified: (turn: string | undefined) => void,
+  input: ActiveRouterStreamInput,
+  onTurnIdentified: (turn: string, config: RouterConfig) => void,
 ): Promise<PreparedStreamRequest> => {
   const { model, context, options, state, cache } = input;
   const registry = await waitForRegistry(
@@ -154,12 +167,15 @@ const prepareStreamRequest = async (
       (_message, index) => !notifications.includes(index),
     ),
   };
-  const branch = entries
-    .filter(
-      (entry) => entry.type !== 'custom' || entry.customType !== 'router-state',
-    )
-    .map((entry) => entry.id);
+  const branch = branchIds(entries);
   const owner = extensionContext?.sessionManager.getSessionId?.();
+  const isNativeRequestCurrent = () => {
+    if (!input.isCurrent()) return false;
+    const manager = state.lastExtensionContext?.sessionManager;
+    if (owner !== manager?.getSessionId?.()) return false;
+    const current = branchIds(manager?.getBranch() ?? []);
+    return branch.every((id, index) => current[index] === id);
+  };
   const sessionId = owner ?? options?.sessionId;
   const identity = createRouterRequestIdentity(
     routingContext,
@@ -167,7 +183,7 @@ const prepareStreamRequest = async (
     branch,
     owner,
   );
-  onTurnIdentified(identity.turn);
+  if (identity.turn) onTurnIdentified(identity.turn, config);
   const modeFor = (current: RouterConfig) =>
     modeForProfile(current, model.id, state.modeOverride);
   const request = await prepareRouterRequest({
@@ -175,6 +191,7 @@ const prepareStreamRequest = async (
     profile,
     config,
     getCurrentConfig: () => state.currentConfig,
+    isNativeRequestCurrent,
     context,
     notificationIndices: notifications,
     registry,
@@ -188,11 +205,18 @@ const prepareStreamRequest = async (
     ...(options?.signal ? { signal: options.signal } : {}),
     cache,
     onReview: (decision) => {
+      if (!isNativeRequestCurrent() || state.currentConfig !== config) return;
       input.actions.recordDebugDecision(decision);
       input.actions.persistState();
       input.actions.updateStatus();
     },
   });
+  if (
+    !isNativeRequestCurrent() ||
+    state.currentConfig !== config ||
+    config.profiles[model.id] !== profile
+  )
+    throw new DOMException('Router request superseded', 'AbortError');
   return { request, registry };
 };
 
@@ -265,7 +289,7 @@ const runGeneration = async (
   });
 };
 
-const startStream = (input: RouterStreamInput): void => {
+const startStream = (input: ActiveRouterStreamInput): void => {
   const { model, options, stream, actions, cache } = input;
   let observer: ((event: RouterRequestObservation) => void) | undefined;
   try {
@@ -283,12 +307,12 @@ const startStream = (input: RouterStreamInput): void => {
 
   void (async () => {
     let partialMessage: AssistantMessage | undefined;
-    let activeTurn: string | undefined;
+    let discardAdvice: (() => void) | undefined;
     let generationSucceeded = false;
     let persistenceCompleted = false;
     try {
-      const prepared = await prepareStreamRequest(input, (turn) => {
-        activeTurn = turn;
+      const prepared = await prepareStreamRequest(input, (turn, config) => {
+        discardAdvice = () => cache.deleteAdvisedDecision(turn, config);
       });
       const outcome = await runGeneration(input, prepared, observe);
       generationSucceeded = outcome.generationSucceeded;
@@ -342,8 +366,7 @@ const startStream = (input: RouterStreamInput): void => {
       });
       stream.end();
     } finally {
-      if (!generationSucceeded && activeTurn)
-        cache.deleteAdvisedDecision(activeTurn);
+      if (!generationSucceeded) discardAdvice?.();
       try {
         actions.updateStatus();
       } catch {
@@ -447,6 +470,7 @@ export const startRouterProviderStream = (input: RouterStreamInput): void => {
   };
   startStream({
     ...input,
+    isCurrent,
     state,
     actions: guardedActions,
     options: { ...input.options, ...(signal ? { signal } : {}) },

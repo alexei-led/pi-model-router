@@ -1,4 +1,4 @@
-import type { Context, Message } from '@earendil-works/pi-ai';
+import type { AssistantMessage, Context, Message } from '@earendil-works/pi-ai';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { DEFAULT_CLASSIFIER_CONTEXT } from './constants';
 import { isObjectRecord } from './domain';
@@ -12,6 +12,10 @@ import type {
   ClassifierContextState,
   ClassifierTextExcerpt,
 } from './types';
+
+export const responseModelDiffers = (message: AssistantMessage) =>
+  message.responseModel !== undefined &&
+  message.responseModel !== message.model;
 
 export const extractTextFromContent = (
   content: string | Message['content'],

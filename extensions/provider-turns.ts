@@ -1,6 +1,7 @@
 import { MAX_TURN_CACHE_ENTRIES } from './constants';
 import { isRouterActivity } from './domain';
 import type { EscalationState } from './escalation';
+import { createClassifierCircuit } from './privacy/classifier-circuit';
 import type {
   AdvisorConfig,
   ClassifierRequest,
@@ -51,7 +52,7 @@ interface BackgroundReview {
 }
 
 interface ClassifierFlight {
-  config: AdvisorConfig;
+  config: RouterConfig;
   promise: Promise<ClassifierResult>;
   controller: AbortController;
   waiters: number;
@@ -91,7 +92,7 @@ export interface ProviderTurnCache {
   deleteContinuation: (turn: string) => void;
   rememberContinuation: (record: ContinuationRecord) => void;
   hasAdvisedDecision: (turn: string) => boolean;
-  deleteAdvisedDecision: (turn: string) => void;
+  deleteAdvisedDecision: (turn: string, config: RouterConfig) => void;
   rememberAdvisedDecision: (
     turn: string,
     decision: RoutingDecision,
@@ -120,9 +121,10 @@ export interface ProviderTurnCache {
   escalation: () => EscalationState;
   setEscalation: (state: EscalationState) => void;
   dispose: () => void;
+  readonly classifierCircuit: ReturnType<typeof createClassifierCircuit>;
   startClassifier: (
     key: string,
-    config: AdvisorConfig,
+    config: RouterConfig,
     request: ClassifierRequest,
     run: (request: ClassifierRequest) => Promise<ClassifierResult>,
   ) => ClassifierFlightLease;
@@ -175,12 +177,13 @@ export const waitForAbortable = async <T>(
 const startClassifierFlight = (
   pending: Map<string, ClassifierFlight>,
   key: string,
-  config: AdvisorConfig,
+  config: RouterConfig,
   request: ClassifierRequest,
   run: (request: ClassifierRequest) => Promise<ClassifierResult>,
 ): ClassifierFlightLease => {
   const existing = pending.get(key);
   const shared = existing?.config === config;
+  if (!shared) existing?.controller.abort();
   const controller = shared ? existing.controller : new AbortController();
   const flight: ClassifierFlight = shared
     ? existing
@@ -216,6 +219,8 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
   const continuations = new Map<string, ContinuationRecord>();
   const advisedTurns = new Map<string, AdvisedTurnRecord>();
   const pendingClassifierFlights = new Map<string, ClassifierFlight>();
+  const classifierCircuit = createClassifierCircuit();
+  let classifierOwner: string | undefined;
   const turnRequests = new Map<string, number>();
   const reviews = new Map<string, BackgroundReview>();
   let escalation: EscalationState = {};
@@ -241,7 +246,12 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
   };
 
   return {
+    classifierCircuit,
     beginGoal: (turn, previousTurn, owner, branch, profile, config) => {
+      if (classifierOwner !== owner) {
+        classifierCircuit.reset();
+        classifierOwner = owner;
+      }
       goalEpoch += 1;
       const compatible =
         !!turn &&
@@ -294,7 +304,9 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
     rememberContinuation: (record) =>
       rememberBounded(continuations, record.turn, record),
     hasAdvisedDecision: (turn) => advisedTurns.has(turn),
-    deleteAdvisedDecision: (turn) => advisedTurns.delete(turn),
+    deleteAdvisedDecision: (turn, config) => {
+      if (advisedTurns.get(turn)?.config === config) advisedTurns.delete(turn);
+    },
     rememberAdvisedDecision: (turn, decision, policy, config, plan) =>
       rememberBounded(advisedTurns, turn, { policy, config, decision, plan }),
     reusableAdvisedDecision: (turn, policy, config, plans) => {
@@ -432,6 +444,8 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
       );
     },
     dispose: () => {
+      classifierCircuit.reset();
+      classifierOwner = undefined;
       for (const flight of pendingClassifierFlights.values())
         flight.controller.abort();
       for (const review of reviews.values()) review.controller.abort();

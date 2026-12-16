@@ -663,6 +663,14 @@ describe('activity matrix provider routing', () => {
     expect((await advance()).model).toBe('code');
     expect(s.state.lastDecision?.proposedRoute).toBeUndefined();
     expect(s.state.lastDecision?.switchCost).toBeUndefined();
+
+    // The native history can supply a response ID absent from the recorded terminal event.
+    await advance();
+    const substituted = await advance();
+    await s.waitForReviews(2);
+    substituted.responseModel = 'substituted';
+    expect((await advance()).model).toBe('docs');
+    expect(s.state.lastDecision?.switchCost?.reason).toBe('cost-unknown');
   });
 
   it('does not let activity abstention override a cost-sensitive hold in an activity-only review', async () => {

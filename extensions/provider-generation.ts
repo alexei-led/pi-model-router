@@ -10,7 +10,7 @@ import {
   type SimpleStreamOptions,
 } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { extractTextFromContent } from './context';
+import { extractTextFromContent, responseModelDiffers } from './context';
 import { isThinkingLevel, parseCanonicalModelRef } from './domain';
 import { observeGeneration, repriceTokens } from './economics';
 import {
@@ -216,10 +216,6 @@ const registeredResponseId = (
   }
 };
 
-const responseDiffers = (message: AssistantMessage) =>
-  message.responseModel !== undefined &&
-  message.responseModel !== message.model;
-
 const processAttemptEvent = (
   attempt: DelegateAttemptInput,
   state: AttemptState,
@@ -238,7 +234,7 @@ const processAttemptEvent = (
     state.modelMismatch =
       message.provider !== target.provider ||
       message.model !== target.modelId ||
-      responseDiffers(message);
+      responseModelDiffers(message);
     const { usage } = message;
     const cost = estimateCost(state, usage, targetModel);
     if (cost !== undefined) input.onCost(cost);
@@ -285,7 +281,7 @@ const processAttemptEvent = (
       if (
         event.type === 'error' ||
         state.modelMismatch ||
-        (request.priorAssistant && responseDiffers(request.priorAssistant))
+        (request.priorAssistant && responseModelDiffers(request.priorAssistant))
       )
         decision.generation.shadow = undefined;
     }

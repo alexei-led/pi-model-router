@@ -13,10 +13,12 @@ import {
   currentGoalExcerpt,
   extractTextFromContent,
   hasImageAttachment,
+  responseModelDiffers,
 } from './context';
 import { isRouterTier, parseCanonicalModelRef } from './domain';
 import { type EscalationState, updateEscalation } from './escalation';
 import { effectivePolicy } from './modes';
+import type { ClassifierCircuitScope } from './privacy/classifier-circuit';
 import { promptKeyword, promptTierPlan } from './prompt-controls';
 import {
   createClassifierFlightKey,
@@ -36,7 +38,6 @@ import {
 } from './routing';
 import { evaluateSwitch } from './switch-policy';
 import type {
-  ClassifierRegistry,
   ClassifierRequest,
   ClassifierResult,
   GenerationDiagnostics,
@@ -84,6 +85,7 @@ interface RequestRouteInput {
   profile: RouterProfile;
   config: RouterConfig;
   getCurrentConfig: () => RouterConfig;
+  isNativeRequestCurrent?: () => boolean;
   context: Context;
   notificationIndices?: readonly number[] | undefined;
   registry: RoutingRegistry;
@@ -360,6 +362,29 @@ const reviewCandidates = (matrix: RouteMatrix) => {
   return { candidates, activityCandidates };
 };
 
+const classifierScope = (input: RequestRouteInput): ClassifierCircuitScope => {
+  const { config, profileName, profile } = input;
+  const settings = () =>
+    JSON.stringify([
+      config.advisor,
+      profile.advisor,
+      effectivePolicy(config, input.mode.mode, profile),
+    ]);
+  const authorization = settings();
+  return {
+    breaker: input.cache.classifierCircuit,
+    config,
+    profileName,
+    // A shared flight owns its signal; cancelling one waiter must not invalidate the others.
+    isCurrent: () =>
+      input.isNativeRequestCurrent?.() !== false &&
+      input.getCurrentConfig() === config &&
+      input.getCurrentMode().mode === input.mode.mode &&
+      config.profiles[profileName] === profile &&
+      authorization === settings(),
+  };
+};
+
 const runBackgroundReview = async (
   input: RequestRouteInput,
   matrix: RouteMatrix,
@@ -399,26 +424,11 @@ const runBackgroundReview = async (
     routingDeadline,
     signal,
   };
-  const registry: ClassifierRegistry = {
-    findOfType: (type, provider, id) =>
-      input.registry.findOfType(type, provider, id),
-    classify: (model, context, options) =>
-      input.registry.classify(model, context, options),
-  };
-  const authorization = JSON.stringify([
-    input.config.advisor,
-    input.profile.advisor,
-  ]);
-  const result = await runClassifierDetailed(advisor, request, registry);
-  const currentConfig = input.getCurrentConfig();
-  if (
-    currentConfig !== input.config ||
-    authorization !==
-      JSON.stringify([
-        currentConfig.advisor,
-        currentConfig.profiles[input.profileName]?.advisor,
-      ])
-  )
+  const circuit = classifierScope(input);
+  const result = await runClassifierDetailed(advisor, request, input.registry, {
+    circuit,
+  });
+  if (!circuit.isCurrent())
     return {
       diagnostics: { ...result.diagnostics, outcome: 'cancelled' },
     };
@@ -665,10 +675,7 @@ const chooseAdvisorRoute = async (
   if (!reviewResult) input.signal?.throwIfAborted();
   const routingDeadline =
     performance.now() + (advisor.timeoutMs ?? DEFAULT_CLASSIFIER_TIMEOUT_MS);
-  const authorization = JSON.stringify([
-    input.config.advisor,
-    input.profile.advisor,
-  ]);
+  const circuit = classifierScope(input);
   const request: ClassifierRequest = {
     context: input.context,
     notificationIndices: input.notificationIndices,
@@ -692,12 +699,6 @@ const chooseAdvisorRoute = async (
       .plan.tier,
     routingDeadline,
   };
-  const classifierRegistry: ClassifierRegistry = {
-    findOfType: (type, provider, id) =>
-      input.registry.findOfType(type, provider, id),
-    classify: (model, context, options) =>
-      input.registry.classify(model, context, options),
-  };
   let shared = false;
   const classifyInitial = (): Promise<ClassifierResult> => {
     const flight = input.cache.startClassifier(
@@ -708,6 +709,8 @@ const chooseAdvisorRoute = async (
         advisorForProfile(advisor, input.profile.advisor) ?? advisor,
         JSON.stringify([
           policy,
+          input.identity.owner,
+          input.identity.branch,
           matrix.plans.map((plan) => plan.id),
           Boolean(activityCandidates),
           request.activeGoal
@@ -718,10 +721,12 @@ const chooseAdvisorRoute = async (
           request.askContinuity,
         ]),
       ),
-      advisor,
+      input.config,
       request,
       (classifierRequest) =>
-        runClassifierDetailed(advisor, classifierRequest, classifierRegistry),
+        runClassifierDetailed(advisor, classifierRequest, input.registry, {
+          circuit,
+        }),
     );
     shared = flight.shared;
     return waitForAbortable(flight.promise, input.signal).finally(
@@ -738,14 +743,8 @@ const chooseAdvisorRoute = async (
   const candidate = candidates.find(
     (entry) => entry.id === result.advice?.candidateId,
   );
-  const activeConfig = input.getCurrentConfig();
   const authorized =
-    activeConfig === input.config &&
-    authorization ===
-      JSON.stringify([
-        activeConfig.advisor,
-        activeConfig.profiles[input.profileName]?.advisor,
-      ]) &&
+    circuit.isCurrent() &&
     (reviewResult !== undefined || performance.now() < routingDeadline);
   const requestedActivity = authorized ? result.advice?.activity : undefined;
   const opsFloor =
@@ -767,11 +766,7 @@ const chooseAdvisorRoute = async (
       : undefined;
   const activity = opsFloor && plan?.cell === 'ops' ? 'ops' : requestedActivity;
   // Advice resolves a current cell; representative IDs never become physical targets by themselves.
-  // An unchanged cell keeps its ID across modes, so the mode is compared too.
-  const validated =
-    plan &&
-    input.getCurrentMode().mode === input.mode.mode &&
-    matrix.plans.some((entry) => entry.id === plan.id);
+  const validated = plan && matrix.plans.some((entry) => entry.id === plan.id);
   if (!validated && reviewResult) {
     selected.decision = {
       ...selected.decision,
@@ -906,7 +901,7 @@ const applySwitchPolicy = (
     input.lastDecision?.targetLabel === actualPair.model
       ? input.lastDecision.generation
       : undefined;
-  const previousGeneration: GenerationDiagnostics | undefined =
+  const observed: GenerationDiagnostics | undefined =
     recordedGeneration ??
     (usage
       ? {
@@ -919,6 +914,10 @@ const applySwitchPolicy = (
           cacheWriteTokens: usage.cacheWrite,
         }
       : undefined);
+  const previousGeneration =
+    observed && priorAssistant && responseModelDiffers(priorAssistant)
+      ? { ...observed, modelMismatch: true }
+      : observed;
   const adviceConfidence = selectedAdviceConfidence(
     proposed.decision.classification,
     {
@@ -1147,6 +1146,7 @@ export const prepareRouterRequest = async (
     input.thinkingOverrides,
     input.config.advisor,
     input.config.activityRouting,
+    effectivePolicy(input.config, input.mode.mode, input.profile),
     budget,
   ]);
   const held = updateEscalation(input.cache.escalation(), {
