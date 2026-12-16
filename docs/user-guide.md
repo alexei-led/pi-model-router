@@ -175,7 +175,8 @@ provider. With `models.<alias>.requiresOwnHistory: true`, the router will not
 enter that exact model from foreign assistant history or leave its assistant
 history for another model. The check covers all assistant messages in the
 request, including differing reported model IDs, across engines, pins and
-fallbacks. Start a fresh session to cross this boundary. It is not a Pi-wide
+fallbacks. An empty router error or cancellation before any model output
+does not create a new model identity. Start a fresh session to cross this boundary. It is not a Pi-wide
 restriction or a substitute for classifier consent. Google thought-signature
 continuations still require a compatible model.
 
@@ -280,7 +281,8 @@ The group applies to the exact model references, whether a route uses those
 references directly or through aliases. Do not group independent accounts. Pi
 still owns model registration and credentials.
 
-- `/router holds` shows active model or shared holds. A confirmed shared quota
+- `/router holds` identifies a held model by its canonical reference. Shared holds
+  hide the quota group name. A confirmed shared quota
   or billing block can hold a group. A model-specific limit, ordinary throttle
   or overload holds only that model. Held attempts are filtered before advice
   and checked again before dispatch. Even a pin can become ineligible.
@@ -425,10 +427,11 @@ prices remain unknown, not free. [Read Shadow comparisons and reversals](evaluat
 with their sample sizes.
 History collection off is distinct from no generation. Run `/router log on` to
 collect future observations; it does not reconstruct older decisions.
-Earlier illustrative summary, before the all-profile breakdown:
+Illustrative profile summary (branch breakdown omitted):
 
 ```text
 History collection is on · last 50 observations
+Profile personal · delegated tiers
 $1.24 catalog · 48 replies
 6 switches · 3 effort changes
 2 replies unpriced: unknown, not free
@@ -439,12 +442,14 @@ $1.24 catalog · 48 replies
 ▂▄▆█ high   [███░░░░░░░] 13 replies $0.40
 
 Same tokens on Opus 5.5: $3.10 vs $1.24 routed
-−$1.86 (−60%) · estimate over 46 replies
+−$1.86 (−60%) · estimate over 46/48 retained decisions (matched single-attempt replies)
 Catalog prices, not a bill. Advice excluded.
 ```
 
-The `Same tokens` lines compare the retained replies with the model you selected
-before the router started, priced on the same token counts. They are an estimate:
+The `Same tokens` lines reprice the same replies on the model you selected
+before the router started. Both totals exclude failed decisions, mismatched
+models, multiple attempts, missing counters and unknown prices. The routed
+summary still includes known costs across attempts. The comparison is an estimate:
 another model can write more or fewer tokens, and cache behavior differs. The
 lines are missing when that model has no usable price, when no reply has both
 tokens and a cost, or when both totals are below half a cent. A placeholder tariff does not establish free generation.
@@ -806,7 +811,11 @@ compaction, changed policy or an identity mismatch can invalidate it. It is not
 restored on resume. `/router log clear` clears retained history and replay, not
 the latest decision, earlier Pi session entries or the budget counter.
 
-Pins, costs, display controls, and recent decisions follow the Pi session branch. Adaptive switch session overrides reset on reload or session replacement; put durable policy in configuration. A routing-mode override follows the session: resume keeps it, `/new` does not.
+On `/tree`, Pi keeps the active model. The router restores pins, effort and mode
+overrides, accumulated cost, logging, widget preference and recent decisions
+from the destination branch. Without a matching snapshot it uses defaults.
+A mode override survives resume, not `/new`. Adaptive switch session overrides
+reset on reload or session replacement; put durable policy in configuration.
 Debug collection retains the last 50 generation/review observations. Usage separates generation decisions from terminal classifier diagnostics and deduplicates classifier IDs, including reviews that expired or did not apply. Turning collection off preserves existing history and the latest decision.
 
 An explicit startup `--model` takes priority.
