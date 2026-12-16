@@ -462,8 +462,7 @@ describe('completion while controls change during streaming', () => {
     },
   );
 
-  it('does not cancel an earlier shared classifier waiter when the other caller aborts', async () => {
-    const s = fixture();
+  const pendingAdvice = (s: ReturnType<typeof fixture>) => {
     const classify = vi.mocked(s.registry.classify);
     const respond = required(classify.getMockImplementation());
     const started = Promise.withResolvers<void>();
@@ -473,16 +472,89 @@ describe('completion while controls change during streaming', () => {
       await release.promise;
       return respond(...args);
     });
-    const controller = new AbortController();
-    const first = consume(s.stream(userContext()));
-    const second = consume(s.stream(userContext(), controller.signal));
-    await started.promise;
-    controller.abort();
-    expect((await second).result.stopReason).toBe('aborted');
-    release.resolve();
-    expect((await first).result.stopReason).toBe('toolUse');
-    expect(classify).toHaveBeenCalledOnce();
-    expect(s.delegate).toHaveBeenCalledOnce();
+    return { started: started.promise, release: release.resolve };
+  };
+
+  it.each(['first', 'second'])(
+    'records the surviving tool call when the %s shared classifier waiter aborts',
+    async (cancelled) => {
+      const s = fixture();
+      const { started, release } = pendingAdvice(s);
+      const context = userContext();
+      const controller = new AbortController();
+      const first = consume(
+        s.stream(
+          context,
+          cancelled === 'first' ? controller.signal : undefined,
+        ),
+      );
+      const second = consume(
+        s.stream(
+          context,
+          cancelled === 'second' ? controller.signal : undefined,
+        ),
+      );
+      await started;
+      controller.abort();
+      const aborted = await (cancelled === 'first' ? first : second);
+      expect(aborted.result.stopReason).toBe('aborted');
+      expect(s.delegate).not.toHaveBeenCalled();
+      release();
+      const survivor = await (cancelled === 'first' ? second : first);
+      expect(survivor.result).toMatchObject({
+        stopReason: 'toolUse',
+        model: 'deep',
+      });
+      expect(s.registry.classify).toHaveBeenCalledOnce();
+      expect(s.delegate).toHaveBeenCalledOnce();
+      const decision = s.state.lastDecision;
+      s.state.lastDecision = undefined;
+      appendResult(context, survivor.result);
+      expect(await s.advance(context)).toMatchObject({
+        tier: 'high',
+        reuse: 'continuation',
+        targetModelId: 'deep',
+      });
+      expect(decision).toMatchObject({ tier: 'high', targetModelId: 'deep' });
+      expect(s.delegate.mock.calls.map(([target]) => target.id)).toEqual([
+        'deep',
+        'deep',
+      ]);
+    },
+  );
+
+  it.each(['shutdown', 'replacement'])(
+    'does not grant a waiting caller generation authority after %s',
+    async (change) => {
+      const s = fixture();
+      const owner = new AbortController();
+      s.state.ownerSignal = owner.signal;
+      const { started, release } = pendingAdvice(s);
+      const pending = consume(s.stream(userContext()));
+      await started;
+      if (change === 'shutdown') owner.abort();
+      else required(s.state.disposeProvider)();
+      release();
+      expect((await pending).result.stopReason).toBe('aborted');
+      expect(s.delegate).not.toHaveBeenCalled();
+      expect(s.state.lastDecision).toBeUndefined();
+      expect(s.actions.recordDebugDecision).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not let a late classifier take ownership back from a newer generation', async () => {
+    const s = fixture();
+    const { started, release } = pendingAdvice(s);
+    const earlier = consume(s.stream(userContext()));
+    await started;
+    const newer = userContext('next', 2);
+    const decision = await s.advance(newer);
+    release();
+    expect((await earlier).result.stopReason).toBe('toolUse');
+    expect(s.state.lastDecision).toBe(decision);
+    expect(s.actions.recordDebugDecision).toHaveBeenCalledOnce();
+    expect(s.actions.persistState).toHaveBeenCalledOnce();
+    expect((await s.advance(newer)).reuse).toBe('continuation');
   });
 
   it('does not retain a failed physical response under changed controls', async () => {

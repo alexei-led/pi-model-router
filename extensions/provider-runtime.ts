@@ -100,6 +100,7 @@ interface RouterStreamInput {
 
 interface ActiveRouterStreamInput extends RouterStreamInput {
   isCurrent: () => boolean;
+  beginGeneration: () => void;
   isLatestStream: () => boolean;
 }
 
@@ -382,6 +383,10 @@ const startStream = (input: ActiveRouterStreamInput): void => {
         };
       });
       discardLearning = prepared.request.discard;
+      options?.signal?.throwIfAborted();
+      if (!input.isCurrent())
+        throw new DOMException('Router request superseded', 'AbortError');
+      input.beginGeneration();
       const previousDecision = input.state.lastDecision;
       const outcome = await runGeneration(input, prepared, observe);
       generationSucceeded = outcome.generationSucceeded;
@@ -475,10 +480,9 @@ export const startRouterProviderStream = (input: RouterStreamInput): void => {
     ownerSignal && input.options?.signal
       ? AbortSignal.any([ownerSignal, input.options.signal])
       : (ownerSignal ?? input.options?.signal);
-  // Shared classifier waiters may still finish independently; only the newest
-  // stream may publish its decision, even if controls reset learning mid-reply.
-  const isLatestStream =
-    signal?.aborted || !isCurrent() ? () => false : input.cache.beginStream();
+  const guard =
+    signal?.aborted || !isCurrent() ? undefined : input.cache.beginStream();
+  const isLatestStream = () => guard?.isLatest() ?? false;
   const canPublish = () => isCurrent() && isLatestStream();
   const guardedActions: ProviderStreamActions = {
     persistState: () => {
@@ -566,6 +570,7 @@ export const startRouterProviderStream = (input: RouterStreamInput): void => {
   startStream({
     ...input,
     isCurrent,
+    beginGeneration: () => guard?.beginGeneration(),
     isLatestStream,
     state,
     actions: guardedActions,

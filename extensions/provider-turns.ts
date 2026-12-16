@@ -78,8 +78,11 @@ export interface GoalScope {
 
 export interface ProviderTurnCache {
   readonly learning: ReturnType<typeof createProviderLearning>;
-  /** A superseding stream, but not a learning reset, retires the previous writer. */
-  beginStream: () => () => boolean;
+  /** Only a newer generation, not a waiting caller or learning reset, retires the writer. */
+  beginStream: () => {
+    beginGeneration: () => void;
+    isLatest: () => boolean;
+  };
   beginGoal: (
     turn: string | undefined,
     previousTurn: string | undefined,
@@ -233,6 +236,7 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
   const reviews = new Map<string, BackgroundReview>();
   let escalation: EscalationState = {};
   let streamEpoch = 0;
+  let generationEpoch = 0;
   let goalEpoch = 0;
   let goal:
     | {
@@ -259,7 +263,15 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
     classifierCircuit,
     beginStream: () => {
       const epoch = ++streamEpoch;
-      return () => epoch === streamEpoch;
+      let generating = false;
+      return {
+        beginGeneration: () => {
+          generating = true;
+          // Advice can finish out of order; never let a late waiter reclaim publication.
+          generationEpoch = Math.max(generationEpoch, epoch);
+        },
+        isLatest: () => epoch === (generating ? generationEpoch : streamEpoch),
+      };
     },
     beginGoal: (turn, previousTurn, owner, branch, profile, config) => {
       if (classifierOwner !== owner) {
@@ -487,7 +499,7 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
       controlUsers.clear();
       escalation = {};
       goal = undefined;
-      streamEpoch += 1;
+      generationEpoch = ++streamEpoch;
       goalEpoch += 1;
     },
     escalation: () => escalation,
