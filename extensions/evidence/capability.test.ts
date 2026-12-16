@@ -107,7 +107,18 @@ describe('resolveCapability', () => {
     ).toBeUndefined();
   });
 
+  it('uses the observation instant, including its offset, when computing age', () => {
+    const date = '2026-01-03T02:00:00+08:00';
+    expect(local({ date })).toMatchObject({ date, ageDays: 1 });
+    expect(local({ date: '2026-01-03T18:00:00.000Z' })).toMatchObject({
+      ageDays: 0,
+    });
+  });
+
   it.each<Partial<CapabilityEvidence>>([
+    { date: '2026-01-03T12:01:00-06:00' },
+    { date: '2026-01-01T00:00' },
+    { date: '2025-02-29T02:00:00+08:00' },
     { score: 3.01 },
     { score: { code: -1 } },
     { score: Number.NaN },

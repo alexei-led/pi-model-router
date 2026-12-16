@@ -46,6 +46,15 @@ const matchScore = (
   return;
 };
 
+// Date.parse alone accepts locale dates and rolls invalid calendar days forward.
+export const isEvidenceDate = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  /^\d{4}-\d{2}-\d{2}(?:T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d))?$/.test(
+    value,
+  ) &&
+  Number.isFinite(Date.parse(value)) &&
+  new Date(value.slice(0, 10)).toISOString().startsWith(value.slice(0, 10));
+
 const datedRating = (
   query: CapabilityQuery,
   model: EvidenceModel | undefined,
@@ -56,13 +65,12 @@ const datedRating = (
   if (!entry || (origin === 'bundled' && entry.source !== 'benchmark')) return;
   const match = matchScore(entry.score, query.activity);
   const { date, confidence, outputScale } = entry;
-  const time = Date.parse(`${date}T00:00:00Z`);
+  if (!isEvidenceDate(date)) return;
+  const time = Date.parse(date);
   if (
     !match ||
     !(confidence >= 0 && confidence <= 1) ||
     !Number.isFinite(query.nowMs) ||
-    !Number.isFinite(time) ||
-    new Date(time).toISOString().slice(0, 10) !== date ||
     time > query.nowMs
   )
     return;
