@@ -1,5 +1,11 @@
-import { type Api, calculateCost, type Model } from '@earendil-works/pi-ai';
+import type { Api, Model } from '@earendil-works/pi-ai';
 import { DEFAULT_SWITCH_POLICY } from './config';
+import {
+  type PriceCandidate,
+  priceSwitch,
+  type SwitchEstimate,
+} from './economics/horizon';
+import { isCost, isCount, requestPrice } from './economics/tariff';
 import type {
   EffortCacheSharing,
   GenerationDiagnostics,
@@ -10,7 +16,15 @@ import type {
 
 type SwitchModel = Model<Api>;
 
+type CandidateFacts = Omit<PriceCandidate, 'model' | 'thinking'>;
+
 export interface SwitchPolicyInput {
+  /** Omit for legacy Table. Supply canonical, per-attempt metadata and live reuse together. */
+  economics?: {
+    current: CandidateFacts;
+    proposed: CandidateFacts;
+    prefixTokens?: number | undefined;
+  };
   current: RoutePair;
   proposed: RoutePair;
   currentModel: SwitchModel;
@@ -25,38 +39,8 @@ export interface SwitchPolicyInput {
 export interface SwitchPolicyResult {
   accepted: boolean;
   diagnostic: SwitchCostDiagnostic;
+  estimate?: SwitchEstimate;
 }
-
-const priceable = (model: SwitchModel, inputTokens: number): boolean => {
-  const tier = model.cost.tiers
-    ?.filter((entry) => inputTokens > entry.inputTokensAbove)
-    .sort((left, right) => right.inputTokensAbove - left.inputTokensAbove)[0];
-  const rates = tier ?? model.cost;
-  return (
-    [rates.input, rates.output, rates.cacheRead].every(
-      (rate) => typeof rate === 'number' && Number.isFinite(rate) && rate > 0,
-    ) &&
-    typeof rates.cacheWrite === 'number' &&
-    Number.isFinite(rates.cacheWrite) &&
-    rates.cacheWrite >= 0
-  );
-};
-
-const cost = (
-  model: SwitchModel,
-  values: {
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-  },
-): number =>
-  calculateCost(model, {
-    ...values,
-    totalTokens:
-      values.input + values.cacheRead + values.cacheWrite + values.output,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  }).total;
 
 const effortCacheSharing = (
   config: RouterConfig,
@@ -101,11 +85,57 @@ const result = (
   },
 });
 
+const legacyCosts = (input: SwitchPolicyInput, horizon: number) => {
+  const {
+    currentModel,
+    proposedModel,
+    contextTokens: prompt,
+    outputTokens: output,
+    previousGeneration: observed,
+  } = input;
+  if (observed?.modelMismatch) return undefined;
+  const observedInput = observed
+    ? observed.inputTokens +
+      observed.cacheReadTokens +
+      observed.cacheWriteTokens
+    : 0;
+  const share =
+    observed && observedInput > 0
+      ? Math.min(
+          1,
+          (observed.cacheReadTokens + observed.cacheWriteTokens) /
+            observedInput,
+        )
+      : 1;
+  const read = Math.floor(prompt * share);
+  const steady = (model: SwitchModel) =>
+    requestPrice(model, prompt, output, 'unknown', read, read);
+  const stay = steady(currentModel);
+  const later = steady(proposedModel);
+  const cold = requestPrice(
+    proposedModel,
+    prompt,
+    output,
+    'unknown',
+    prompt,
+    0,
+  );
+  if (stay === undefined || later === undefined || cold === undefined)
+    return undefined;
+  return {
+    stayUsd: horizon * stay,
+    switchUsd: cold + (horizon - 1) * later,
+    rebuildUsd: Math.max(0, cold - later),
+    steadyDeltaUsd: horizon * (later - stay),
+  };
+};
+
 /** Catalog estimates guide model switches; they are not cache-hit promises or billing. */
 export const evaluateSwitch = (
   input: SwitchPolicyInput,
 ): SwitchPolicyResult => {
-  const { current, proposed, currentModel, proposedModel, config } = input;
+  const { current, proposed, currentModel, proposedModel, config, economics } =
+    input;
   const policy = config.switchPolicy ?? DEFAULT_SWITCH_POLICY;
   const horizon = policy.horizonRequests;
   const sameModel =
@@ -116,7 +146,8 @@ export const evaluateSwitch = (
 
   const effortOnly = sameModel;
   const sharing = effortOnly
-    ? effortCacheSharing(config, `${currentModel.provider}/${currentModel.id}`)
+    ? (economics?.current.effortCacheSharing ??
+      effortCacheSharing(config, `${currentModel.provider}/${currentModel.id}`))
     : 'separate';
   if (effortOnly && sharing === 'shared')
     return result(true, 'effort-cache-shared', horizon, { rebuildUsd: 0 });
@@ -124,84 +155,54 @@ export const evaluateSwitch = (
     return result(true, 'effort-cache-unknown', horizon);
 
   if (
-    ![input.contextTokens, input.outputTokens].every(
-      (value) => Number.isSafeInteger(value) && value >= 0,
-    )
+    !input.contextTokens ||
+    ![input.contextTokens, input.outputTokens].every(isCount)
   )
     return result(true, 'cost-unknown', horizon);
-  const inputTokens = input.contextTokens;
-  const outputTokens = input.outputTokens;
-  if (
-    inputTokens === 0 ||
-    !priceable(currentModel, inputTokens) ||
-    !priceable(proposedModel, inputTokens)
-  )
+  const estimate =
+    economics &&
+    priceSwitch(
+      { ...economics.current, model: currentModel, thinking: current.thinking },
+      {
+        ...economics.proposed,
+        model: proposedModel,
+        thinking: proposed.thinking,
+      },
+      {
+        contextTokens: input.contextTokens,
+        outputTokens: input.outputTokens,
+        prefixTokens: economics.prefixTokens,
+        horizonRequests: horizon,
+      },
+      policy.returnRule,
+    );
+  const costs = economics
+    ? estimate && {
+        stayUsd: estimate.stay.upperUsd,
+        switchUsd: estimate.appliedSwitchUsd,
+        rebuildUsd: Math.max(
+          0,
+          estimate.move.firstUsd - estimate.move.laterUsd,
+        ),
+        steadyDeltaUsd: horizon * estimate.laterDeltaUsd,
+      }
+    : legacyCosts(input, horizon);
+  if (!costs || !isCost(costs.stayUsd) || !isCost(costs.switchUsd))
     return result(true, 'cost-unknown', horizon);
-
-  const observed = input.previousGeneration;
-  const observedInput = observed
-    ? observed.inputTokens +
-      observed.cacheReadTokens +
-      observed.cacheWriteTokens
-    : 0;
-  const warmShare =
-    observed && observedInput > 0
-      ? Math.min(
-          1,
-          (observed.cacheReadTokens + observed.cacheWriteTokens) /
-            observedInput,
-        )
-      : 1;
-  const warmTokens = Math.floor(inputTokens * warmShare);
-  const newTokens = inputTokens - warmTokens;
-  const currentSteadyUsd = cost(currentModel, {
-    input: newTokens,
-    output: outputTokens,
-    cacheRead: warmTokens,
-    cacheWrite: 0,
-  });
-  const stayUsd = horizon * currentSteadyUsd;
-  const targetSteadyUsd = cost(proposedModel, {
-    input: newTokens,
-    output: outputTokens,
-    cacheRead: warmTokens,
-    cacheWrite: 0,
-  });
-  const coldRequestUsd = Math.max(
-    cost(proposedModel, {
-      input: inputTokens,
-      output: outputTokens,
-      cacheRead: 0,
-      cacheWrite: 0,
-    }),
-    cost(proposedModel, {
-      input: 0,
-      output: outputTokens,
-      cacheRead: 0,
-      cacheWrite: inputTokens,
-    }),
-  );
-  const switchUsd = coldRequestUsd + (horizon - 1) * targetSteadyUsd;
-  const rebuildUsd = Math.max(0, coldRequestUsd - targetSteadyUsd);
-  const steadyDeltaUsd = horizon * (targetSteadyUsd - currentSteadyUsd);
   const confidenceOverride =
     input.adviceConfidence !== undefined &&
     input.adviceConfidence >= policy.strongAdviceConfidence;
-  if (confidenceOverride)
-    return result(true, 'strong-advice', horizon, {
-      stayUsd,
-      switchUsd,
-      rebuildUsd,
-      steadyDeltaUsd,
-      confidenceOverride: true,
-    });
-
   const allowance = 1 + 2 * (1 - policy.costSensitivity);
-  const accepted = switchUsd <= stayUsd * allowance;
-  return result(accepted, accepted ? 'within-policy' : 'cost-held', horizon, {
-    stayUsd,
-    switchUsd,
-    rebuildUsd,
-    steadyDeltaUsd,
+  const accepted =
+    confidenceOverride || costs.switchUsd <= costs.stayUsd * allowance;
+  const reason = confidenceOverride
+    ? 'strong-advice'
+    : accepted
+      ? 'within-policy'
+      : 'cost-held';
+  const decision = result(accepted, reason, horizon, {
+    ...costs,
+    confidenceOverride,
   });
+  return estimate ? { ...decision, estimate } : decision;
 };

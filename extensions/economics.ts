@@ -1,27 +1,12 @@
+import type { Api, Model, Usage } from '@earendil-works/pi-ai';
 import {
-  type Api,
-  calculateCost,
-  type Model,
-  type Usage,
-} from '@earendil-works/pi-ai';
+  type Counters,
+  isCost,
+  isCount,
+  priceTokens,
+  requestPrice,
+} from './economics/tariff';
 import type { CacheCostShadow, GenerationDiagnostics } from './types';
-
-const isCount = (value: number): boolean =>
-  Number.isSafeInteger(value) && value >= 0;
-const isCost = (value: number | undefined): value is number =>
-  value !== undefined && Number.isFinite(value) && value >= 0;
-
-const priced = (model: Model<Api>, input: number): boolean => {
-  const tier = model.cost.tiers
-    ?.filter((entry) => input > entry.inputTokensAbove)
-    .sort((left, right) => right.inputTokensAbove - left.inputTokensAbove)[0];
-  const rates = tier ?? model.cost;
-  return (
-    [rates.input, rates.output, rates.cacheRead].every(
-      (rate) => isCost(rate) && rate > 0,
-    ) && isCost(rates.cacheWrite)
-  );
-};
 
 /** Catalog scenarios only. A zero/unknown tariff is not evidence of free generation. */
 const compareCacheCosts = (
@@ -30,50 +15,33 @@ const compareCacheCosts = (
   input: number,
   output: number,
 ): CacheCostShadow | undefined => {
-  if (!priced(previous, input) || !priced(target, input)) return undefined;
-  const scenarioCost = (
-    model: Model<Api>,
-    kind: 'input' | 'cacheRead' | 'cacheWrite',
-  ) =>
-    calculateCost(model, {
-      input: 0,
-      output,
-      cacheRead: 0,
-      cacheWrite: 0,
-      [kind]: input,
-      totalTokens: input + output,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-    }).total;
-  const allRead = (model: Model<Api>) => scenarioCost(model, 'cacheRead');
-  const allNew = (model: Model<Api>) =>
-    Math.max(scenarioCost(model, 'input'), scenarioCost(model, 'cacheWrite'));
-  const costs = {
-    stayAllReadUsd: allRead(previous),
-    stayAllNewUsd: allNew(previous),
-    switchAllReadUsd: allRead(target),
-    switchAllNewUsd: allNew(target),
+  const scenario = (model: Model<Api>, read: number) =>
+    requestPrice(model, input, output, 'unknown', input, read);
+  const stayAllReadUsd = scenario(previous, input);
+  const stayAllNewUsd = scenario(previous, 0);
+  const switchAllReadUsd = scenario(target, input);
+  const switchAllNewUsd = scenario(target, 0);
+  if (
+    stayAllReadUsd === undefined ||
+    stayAllNewUsd === undefined ||
+    switchAllReadUsd === undefined ||
+    switchAllNewUsd === undefined
+  )
+    return undefined;
+  return {
+    previousModel: `${previous.provider}/${previous.id}`,
+    stayAllReadUsd,
+    stayAllNewUsd,
+    switchAllReadUsd,
+    switchAllNewUsd,
   };
-  if (!Object.values(costs).every(isCost)) return undefined;
-  return { previousModel: `${previous.provider}/${previous.id}`, ...costs };
 };
 
-/**
- * Catalog cost of measured token counters on another model, or undefined when
- * that model has no usable tariff. A zero tariff is not evidence of free generation.
- */
+/** Catalog cost of measured counters, not a replacement for Pi's usage total. */
 export const repriceTokens = (
   model: Model<Api>,
-  tokens: Pick<Usage, 'input' | 'output' | 'cacheRead' | 'cacheWrite'>,
-): number | undefined => {
-  const totalInput = tokens.input + tokens.cacheRead + tokens.cacheWrite;
-  if (!priced(model, totalInput)) return undefined;
-  const total = calculateCost(model, {
-    ...tokens,
-    totalTokens: totalInput + tokens.output,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  }).total;
-  return isCost(total) ? total : undefined;
-};
+  tokens: Counters,
+): number | undefined => priceTokens(model, tokens);
 
 export const observeGeneration = ({
   usage,
@@ -118,7 +86,7 @@ export const observeGeneration = ({
     cacheWriteTokens: usage.cacheWrite,
     reportedCostUsd:
       isCost(reportedCostUsd) &&
-      (reportedCostUsd > 0 || priced(target, totalInput))
+      (reportedCostUsd > 0 || repriceTokens(target, usage) !== undefined)
         ? reportedCostUsd
         : undefined,
     // No TTL or prefix-equality evidence is available here. Never persist a warmth claim.
