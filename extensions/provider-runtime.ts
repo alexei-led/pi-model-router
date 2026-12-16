@@ -13,8 +13,11 @@ import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { notificationMessageIndices } from './context';
 import { modeForProfile } from './modes';
 import type { ProviderHolds } from './provider-failover';
-import type { GenerationOutcome } from './provider-generation';
-import { runGenerationAttempts } from './provider-generation';
+import {
+  type GenerationOutcome,
+  isProviderAbort,
+  runGenerationAttempts,
+} from './provider-generation';
 import { branchIds } from './provider-learning';
 import {
   createRouterRequestIdentity,
@@ -345,6 +348,7 @@ const startStream = (input: ActiveRouterStreamInput): void => {
     let partialMessage: AssistantMessage | undefined;
     let discardAdvice: (() => void) | undefined;
     let generationSucceeded = false;
+    let generationAborted = false;
     let discardLearning: (() => void) | undefined;
     let persistenceCompleted = false;
     try {
@@ -355,8 +359,9 @@ const startStream = (input: ActiveRouterStreamInput): void => {
       const previousDecision = input.state.lastDecision;
       const outcome = await runGeneration(input, prepared, observe);
       generationSucceeded = outcome.generationSucceeded;
+      generationAborted = outcome.generationAborted;
       const { decision } = prepared.request;
-      if (outcome.generationAborted || !prepared.request.current()) {
+      if (generationAborted || !prepared.request.current()) {
         if (input.state.lastDecision === decision)
           input.state.lastDecision = previousDecision;
       } else {
@@ -375,7 +380,7 @@ const startStream = (input: ActiveRouterStreamInput): void => {
       }
       stream.push(outcome.terminalEvent);
       observe({
-        stage: outcome.generationAborted
+        stage: generationAborted
           ? 'cancelled'
           : outcome.terminalEvent.type === 'done'
             ? 'complete'
@@ -385,8 +390,7 @@ const startStream = (input: ActiveRouterStreamInput): void => {
       stream.end();
     } catch (error) {
       const reason =
-        options?.signal?.aborted ||
-        (error instanceof DOMException && error.name === 'AbortError')
+        generationAborted || isProviderAbort(error, options?.signal)
           ? 'aborted'
           : 'error';
       observe({ stage: reason === 'aborted' ? 'cancelled' : 'failed' });

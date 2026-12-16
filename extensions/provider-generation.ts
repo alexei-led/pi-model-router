@@ -104,6 +104,10 @@ interface AttemptEventProgress {
   error?: Error;
 }
 
+export const isProviderAbort = (error: unknown, signal?: AbortSignal) =>
+  signal?.aborted === true ||
+  (error instanceof Error && error.name === 'AbortError');
+
 const estimateTokens = (text: string): number => Math.ceil(text.length / 3);
 
 const truncateContext = (
@@ -432,6 +436,7 @@ const runDelegateAttempt = async (
     return { hold, requestError: classified.kind === 'request' };
   };
   try {
+    options.signal?.throwIfAborted();
     const delegatedStream = attempt.input.registry.streamSimple(
       attempt.targetModel,
       attempt.context,
@@ -473,11 +478,7 @@ const runDelegateAttempt = async (
     }
     return { status: 'terminal', state };
   } catch (error) {
-    if (
-      options.signal?.aborted ||
-      state.generationAborted ||
-      (error instanceof Error && error.name === 'AbortError')
-    ) {
+    if (state.generationAborted || isProviderAbort(error, options.signal)) {
       state.generationAborted = true;
       return { status: 'stop', state, error };
     }
@@ -705,8 +706,8 @@ export const runGenerationAttempts = async (
         success = true;
         break;
       } catch (error) {
-        if (input.options?.signal?.aborted)
-          return failureOutcome(error, false, generationAborted);
+        if (isProviderAbort(error, input.options?.signal))
+          return failureOutcome(error, false, true);
         lastError = error;
       }
     }
@@ -750,6 +751,10 @@ export const runGenerationAttempts = async (
       terminalEvent,
     };
   } catch (error) {
-    return failureOutcome(error, false, generationAborted);
+    return failureOutcome(
+      error,
+      false,
+      generationAborted || isProviderAbort(error, input.options?.signal),
+    );
   }
 };
