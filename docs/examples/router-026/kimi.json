@@ -1,0 +1,13 @@
+{
+  "models": {
+    "isolated": { "model": "moonshotai/kimi-k3.1-pro", "requiresOwnHistory": true }
+  },
+  "profiles": {
+    "kimi": {
+      "activityPreset": "off",
+      "low": { "model": "isolated", "thinking": "low" },
+      "medium": { "model": "isolated", "thinking": "high" },
+      "high": { "model": "isolated", "thinking": "max" }
+    }
+  }
+}

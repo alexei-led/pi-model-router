@@ -1,0 +1,26 @@
+{
+  "advisor": {
+    "enabled": false,
+    "model": "openrouter/baseten/joey-1",
+    "maxRetries": 0,
+    "reviewEveryRequests": 0
+  },
+  "profiles": {
+    "classifier-demo": {
+      "activityPreset": "off",
+      "advisor": {
+        "models": [
+          "openrouter/baseten/joey-1",
+          "openrouter/baseten/elephant-1",
+          "openrouter/cloudflare/clef-2",
+          "openrouter/typesafe/jev-1.14",
+          "cloudflare-workers-ai/@cf/cloudflare/clef-omni",
+          "github-copilot/microsoft-decision-1",
+          "openai/gpt-6-luna"
+        ]
+      },
+      "low": { "model": "openai-codex/gpt-6-luna", "thinking": "low" },
+      "medium": { "model": "openai-codex/gpt-6.1-terra", "thinking": "medium" }
+    }
+  }
+}
