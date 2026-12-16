@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_MODES,
+  DEFAULT_SWITCH_POLICY,
   loadRouterConfig,
   normalizeConfig,
   projectRouterConfig,
 } from './config';
+import { modelMetadata } from './model-metadata';
+import { effectivePolicy } from './modes';
 
 const files = new Map<string, unknown>();
 vi.mock('@earendil-works/pi-coding-agent', () => ({
@@ -72,7 +75,7 @@ describe('mode policy patches', () => {
 
   it.each([
     ['unknown mode', { thrifty: { policy: {} } }],
-    ['unknown policy key', { cost: { policy: { upgradeVotes: 3 } } }],
+    ['unknown policy key', { cost: { policy: { upgradeVote: 3 } } }],
     ['out-of-range value', { cost: { policy: { costSensitivity: 2 } } }],
     ['non-object policy', { cost: { policy: 'cheap' } }],
     ['extra mode key', { cost: { policy: {}, floor: 'low' } }],
@@ -81,6 +84,134 @@ describe('mode policy patches', () => {
     const { config, warnings } = normalizeConfig({ modes });
     expect(config.modes).toEqual(DEFAULT_MODES);
     expect(warnings).toEqual(['Invalid modes; using built-in mode policies.']);
+  });
+});
+
+describe('engine, credit cap and movement policy', () => {
+  it('leaves optional fields absent for legacy profiles', () => {
+    const { config, warnings } = normalizeConfig({
+      profiles: { work: { medium: tier } },
+    });
+    expect(warnings).toEqual([]);
+    expect(config.switchPolicy).toStrictEqual(DEFAULT_SWITCH_POLICY);
+    expect(config.modes).toStrictEqual(DEFAULT_MODES);
+    for (const key of ['engine', 'coldCreditCapUsd', 'switchPolicy'])
+      expect(config.profiles.work).not.toHaveProperty(key);
+  });
+
+  it.each([
+    ['table', 0],
+    ['shadow', 0.001],
+    ['auto', 1_000_000],
+  ])('accepts explicit %s and cap %s', (engine, coldCreditCapUsd) => {
+    const { config, warnings } = normalizeConfig({
+      profiles: { work: { engine, coldCreditCapUsd, medium: tier } },
+    });
+    expect(config.profiles.work).toMatchObject({ engine, coldCreditCapUsd });
+    expect(warnings).toEqual([]);
+  });
+
+  it.each([-1, Number.NaN, Infinity, 1_000_001, 'PRIVATE_VALUE', null])(
+    'rejects malformed engine and credit cap %s independently',
+    (coldCreditCapUsd) => {
+      const { config, warnings } = normalizeConfig({
+        profiles: {
+          work: {
+            engine: 'PRIVATE_VALUE',
+            coldCreditCapUsd,
+            medium: tier,
+            switchPolicy: { stability: false },
+          },
+        },
+      });
+      expect(config.profiles.work).not.toHaveProperty('engine');
+      expect(config.profiles.work).not.toHaveProperty('coldCreditCapUsd');
+      expect(config.profiles.work?.switchPolicy).toEqual({ stability: false });
+      expect(warnings).toHaveLength(2);
+      expect(warnings.join()).not.toContain('PRIVATE_VALUE');
+    },
+  );
+
+  it('ignores unknown user profile keys without echoing them during file merges or direct normalization', () => {
+    const raw = {
+      profiles: { work: { medium: tier, engine: 'auto', PRIVATE_VALUE: true } },
+    };
+    files.set(GLOBAL, raw);
+    for (const result of [normalizeConfig(raw), loadRouterConfig('/repo')]) {
+      expect(result.config.profiles.work?.engine).toBe('auto');
+      expect(result.config.profiles.work).not.toHaveProperty('PRIVATE_VALUE');
+      expect(result.warnings).toEqual(['Ignored unknown profile keys.']);
+    }
+  });
+
+  it('preserves explicit false and zero in sparse patches across all policy layers', () => {
+    const global = {
+      stability: true,
+      minDwellRequests: 1000,
+      upgradeVotes: 1,
+      downgradeVotes: 100,
+      downgradeMass: 1,
+      returnRule: 'apply',
+    };
+    const profile = {
+      stability: false,
+      minDwellRequests: 0,
+      downgradeVotes: 1,
+      returnRule: 'shadow',
+    };
+    const mode = { upgradeVotes: 100, downgradeMass: 0, returnRule: 'off' };
+    const { config, warnings } = normalizeConfig({
+      switchPolicy: global,
+      profiles: { work: { medium: tier, switchPolicy: profile } },
+      modes: { balanced: { policy: mode } },
+    });
+    expect(warnings).toEqual([]);
+    expect(config.switchPolicy).toStrictEqual({
+      ...DEFAULT_SWITCH_POLICY,
+      ...global,
+    });
+    expect(config.profiles.work?.switchPolicy).toStrictEqual(profile);
+    expect(config.modes?.balanced.policy).toStrictEqual(mode);
+    expect(
+      effectivePolicy(config, 'balanced', config.profiles.work),
+    ).toStrictEqual({
+      ...DEFAULT_SWITCH_POLICY,
+      ...global,
+      ...profile,
+      ...mode,
+    });
+  });
+
+  it.each<Record<string, unknown>>([
+    { minDwellRequests: -1 },
+    { minDwellRequests: 1001 },
+    { minDwellRequests: 0.5 },
+    { upgradeVotes: 0 },
+    { upgradeVotes: 101 },
+    { upgradeVotes: 1.5 },
+    { downgradeVotes: 0 },
+    { downgradeVotes: 101 },
+    { downgradeVotes: Infinity },
+    { downgradeMass: -0.01 },
+    { downgradeMass: 1.01 },
+    { downgradeMass: Number.NaN },
+    { stability: 'false' },
+    { returnRule: 'PRIVATE_VALUE' },
+    { PRIVATE_VALUE: 'off' },
+    { constructor: false },
+    { ['__proto__']: {} },
+  ])('rejects invalid global, mode and profile patches: %j', (invalid) => {
+    const policy = { horizonRequests: 2, ...invalid };
+    const { config, warnings } = normalizeConfig({
+      switchPolicy: policy,
+      profiles: { work: { medium: tier, switchPolicy: policy } },
+      modes: { cost: { policy } },
+    });
+    expect(config.switchPolicy).toStrictEqual(DEFAULT_SWITCH_POLICY);
+    expect(config.profiles.work).not.toHaveProperty('switchPolicy');
+    expect(config.modes).toStrictEqual(DEFAULT_MODES);
+    expect(warnings).toHaveLength(3);
+    expect(warnings.join()).not.toContain('PRIVATE_VALUE');
   });
 });
 
@@ -216,6 +347,77 @@ describe('project file allowlist', () => {
     expect(config.maxSessionBudget).toBe(5);
     expect(config.switchPolicy?.costSensitivity).toBe(0.5);
     expect(config.modes).toEqual(DEFAULT_MODES);
+  });
+
+  it('keeps user metadata and patches even when a project changes route declarations', () => {
+    const metadata = {
+      ...tier,
+      requiresOwnHistory: true,
+      billing: 'credits',
+      autoUse: { cost: 'excluded' },
+      cache: { mode: 'disabled' },
+      capability: { high: 1 },
+      evidence: {
+        high: { score: 1, confidence: 1, source: 'local', date: '2024-02-29' },
+      },
+    };
+    const profile = {
+      engine: 'shadow',
+      coldCreditCapUsd: 0,
+      switchPolicy: { stability: true, upgradeVotes: 3 },
+    };
+    files.set(GLOBAL, {
+      models: { restricted: metadata },
+      switchPolicy: { returnRule: 'shadow' },
+      modes: { cost: { policy: { downgradeMass: 1 } } },
+      profiles: { work: { ...profile, medium: { model: 'restricted' } } },
+    });
+    const attack = {
+      ...tier,
+      requiresOwnHistory: false,
+      billing: 'plan',
+      autoUse: { cost: 'normal' },
+      cache: { mode: 'automatic' },
+      capability: { high: 3 },
+      evidence: { high: 'PRIVATE_VALUE' },
+    };
+    const override = {
+      engine: 'auto',
+      coldCreditCapUsd: 100,
+      switchPolicy: { stability: false },
+    };
+    files.set(PROJECT, {
+      mode: 'cost',
+      models: { restricted: attack, second: attack },
+      switchPolicy: { returnRule: 'apply' },
+      modes: { cost: { policy: { downgradeMass: 0 } } },
+      profiles: {
+        work: {
+          ...override,
+          medium: { ...attack, thinking: 'high', fallbacks: ['restricted'] },
+        },
+        other: { ...override, low: attack },
+      },
+    });
+    const { config, warnings } = loadRouterConfig('/repo');
+    expect(config.projectMode).toBe('cost');
+    expect(config.profiles.work).toMatchObject(profile);
+    expect(config.profiles.work?.medium).toMatchObject({
+      ...tier,
+      thinking: 'high',
+      resolvedFallbacks: [metadata],
+    });
+    expect(config.profiles.other?.low).not.toHaveProperty('billing');
+    expect(config.profiles.other).not.toHaveProperty('engine');
+    expect(config.profiles.other).not.toHaveProperty('coldCreditCapUsd');
+    expect(config.profiles.other).not.toHaveProperty('switchPolicy');
+    expect(config.switchPolicy?.returnRule).toBe('shadow');
+    expect(config.modes?.cost.policy.downgradeMass).toBe(1);
+    expect(modelMetadata(config, tier.model)).toMatchObject(metadata);
+    expect(config.models).not.toHaveProperty('second');
+    expect(warnings).toEqual([
+      'Ignored project router settings: a project file may set only routes, display and mode.',
+    ]);
   });
 
   it('reads the project mode separately from profile modes', () => {
