@@ -7,6 +7,7 @@ import {
 import { aggregateDecisions, type DecisionStats } from '../observability/stats';
 import { describeHold } from '../provider-failover';
 import type {
+  RouterHold,
   RouterRuntimeView,
   RouterSwitchPolicy,
   RouterUIDiagnostic,
@@ -17,11 +18,21 @@ import {
   clock,
   count,
   deltaUsd,
+  hasModelMismatch,
   latency,
+  mismatchedDelegation,
   percent,
   tierMeter,
   usdFine,
 } from './format';
+
+const holdScope = ({ scopeType, scope }: RouterHold): string => {
+  if (scopeType === 'shared' || scope === 'Shared quota') return 'Shared quota';
+  // Never infer a model from an untagged scope, even if it looks like a ref.
+  return scopeType === 'model' && /^[^/\s\p{C}]+\/[^\s\p{C}]+$/u.test(scope)
+    ? scope
+    : 'Model';
+};
 
 /** Detached, display-only snapshot. The engine is local to the last request, not restored history. */
 export const runtimeView = (
@@ -58,7 +69,7 @@ export const runtimeView = (
       state.decisionStats ?? aggregateDecisions(state.debugHistory),
     activeHolds: (state.activeHolds ?? []).map((hold) => ({
       ...hold,
-      scope: hold.scope === 'Shared quota' ? 'Shared quota' : 'Model',
+      scope: holdScope(hold),
     })),
     replaySize: state.replaySize ?? 0,
   };
@@ -138,9 +149,13 @@ export const diagnosticLines = (
             ? `${observation.engine} · ${observation.bypass ?? observation.reason} · selected ${observation.selectedTier}`
             : decision.reasonCode,
           proposal && `proposed ${proposal.model} · ${proposal.thinking}`,
-          `${decision.generation ? 'delegated' : 'route'} ${decision.targetLabel} · ${decision.generation?.modelMismatch ? 'effort unknown' : decision.thinking}`,
+          hasModelMismatch(decision)
+            ? mismatchedDelegation(
+                decision.targetProvider,
+                decision.targetModelId,
+              )
+            : `${decision.generation ? 'delegated' : 'route'} ${decision.targetLabel} · ${decision.thinking}`,
           decision.isGenerationFailed && 'failed',
-          decision.generation?.modelMismatch && 'model mismatch',
           observation?.shadowReason &&
             `shadow ${observation.shadowTier ?? 'unavailable'} · ${observation.shadowReason}`,
         ]

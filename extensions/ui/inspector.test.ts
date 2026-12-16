@@ -122,6 +122,32 @@ const fixture = () => {
 };
 
 describe('Signal Panel', () => {
+  it('withholds stale SDK and delegated levels in Usage for a mismatched response', () => {
+    const actual = {
+      provider: 'test',
+      model: 'm',
+      tier: 'medium',
+      thinking: 'xhigh',
+    } as const;
+    const entry = {
+      actual,
+      delegatedThinking: 'xhigh',
+      messageThinking: 'max',
+    } as const;
+    expect(formatRouterUIUsage([entry]).join('\n')).toContain(
+      'Effort: delegated xhigh · SDK message max',
+    );
+    const text = formatRouterUIUsage([
+      entry,
+      { ...entry, actual: { ...actual, modelMismatch: true } },
+      { reviewOnly: true },
+    ]).join('\n');
+    expect(text).toContain(
+      'Effort: delegated unknown · SDK message unreported',
+    );
+    expect(text).not.toMatch(/xhigh|max/);
+  });
+
   it.each([11, 12, 15])(
     'keeps focused draft actions visible at %i terminal rows',
     async (rows) => {

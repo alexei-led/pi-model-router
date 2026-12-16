@@ -105,7 +105,9 @@ it('counts only quota exclusions, observes the actual fallback and exposes detac
   });
   expect(first.observation?.selectionMatched).toBe(false);
   const holds = required(s.state.getActiveHolds);
-  expect(holds()).toMatchObject([{ kind: 'quota', scope: 'Shared quota' }]);
+  expect(holds()).toMatchObject([
+    { kind: 'quota', scope: 'Shared quota', scopeType: 'shared' },
+  ]);
   required(holds()[0]).until = 0;
   delete s.state.thinkingByProfile.balanced;
   await s.result(2);
@@ -123,7 +125,9 @@ it('counts only quota exclusions, observes the actual fallback and exposes detac
   await s.result(3);
   await s.result(4);
   const last = snapshotDecision(required(s.state.lastDecision));
-  expect(holds()).toMatchObject([{ kind: 'capacity' }]);
+  expect(holds()).toMatchObject([
+    { kind: 'capacity', scope: 'claude-work/opus', scopeType: 'model' },
+  ]);
   expect(last.generation?.quotaHeld).toBe(false);
   expect(s.calls()).toEqual(['opus', 'sol', 'sol', 'opus', 'sonnet', 'sonnet']);
   expect(aggregateDecisions([first, second, last])).toMatchObject({

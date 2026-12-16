@@ -17,6 +17,8 @@ import {
 } from './types';
 import {
   clock,
+  decisionLabel,
+  hasModelMismatch,
   latency,
   percent,
   TIER_DISPLAY_ORDER,
@@ -261,14 +263,18 @@ export const formatGenerationDetail = (
 ): string | undefined => {
   const usage = decision.generation;
   if (!usage) return undefined;
+  const retried = usage.attempts > 1;
   const parts = [
     `Generation: ${usage.transition}`,
-    `input=${usage.inputTokens} output=${usage.outputTokens} cache-read=${usage.cacheReadTokens} cache-write=${usage.cacheWriteTokens}`,
+    `${retried ? 'last attempt: ' : ''}input=${usage.inputTokens} output=${usage.outputTokens} cache-read=${usage.cacheReadTokens} cache-write=${usage.cacheWriteTokens}`,
     `attempts=${usage.attempts}`,
-    `cost ${usdFine(usage.reportedCostUsd)} (catalog)`,
+    `cost ${usdFine(usage.reportedCostUsd)} (catalog${retried ? ', all attempts' : ''})`,
   ];
   if (usage.contextTruncated) parts.push('context truncated');
-  const shadow = usage.shadow;
+  const shadow =
+    usage.attempts === 1 && !hasModelMismatch(decision)
+      ? usage.shadow
+      : undefined;
   parts.push(
     shadow
       ? `same tokens, all read / all new: stay ${shadow.previousModel} ${usdFine(shadow.stayAllReadUsd)} / ${usdFine(shadow.stayAllNewUsd)}, switch ${usdFine(shadow.switchAllReadUsd)} / ${usdFine(shadow.switchAllNewUsd)} (includes output; not predicted savings)`
@@ -292,7 +298,7 @@ export const formatDecision = (decision: RoutingDecision): string => {
   const escalated = decision.escalatedFrom
     ? ` {escalated from ${decision.escalatedFrom}}`
     : '';
-  return `${decision.profile}: ${decision.tier} → ${decision.targetProvider}/${decision.targetModelId} [${decision.thinking}]${flagsStr}${source ? ` (${source})` : ''}${mode}${escalated}${advisor ? ` [${advisor}]` : ''}${switchCost ? ` [${switchCost}]` : ''}${generation ? ` [${generation}]` : ''}`;
+  return `${decision.profile}: ${decision.tier} → ${decisionLabel(decision, true)}${flagsStr}${source ? ` (${source})` : ''}${mode}${escalated}${advisor ? ` [${advisor}]` : ''}${switchCost ? ` [${switchCost}]` : ''}${generation ? ` [${generation}]` : ''}`;
 };
 
 export const formatPinSummary = (

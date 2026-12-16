@@ -1,5 +1,5 @@
 import type { PromptControl, RouterTier, RoutingDecision } from '../types';
-import { modelName, TIER_DISPLAY_ORDER } from './format';
+import { decisionLabel, TIER_DISPLAY_ORDER } from './format';
 
 export const thinkingUnchanged = (level: string): string =>
   `Router thinking unchanged: '${level}' leaves no eligible route.`;
@@ -59,9 +59,7 @@ export const modelChangeNotice = (
     sameModel(previous, next)
   )
     return undefined;
-  const label = (decision: RoutingDecision) =>
-    `${modelName(decision.targetModelId)} · ${decision.thinking}`;
-  return `Model changed: ${label(previous)} → ${label(next)} · ${decisionReason(next, previous)}`;
+  return `Model changed: ${decisionLabel(previous)} → ${decisionLabel(next)} · ${decisionReason(next, previous)}`;
 };
 
 export const PROMPT_CONTROL_LABELS = {

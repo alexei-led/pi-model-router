@@ -218,6 +218,8 @@ export const formatRouterUIUsage = (
   const generationAttempts = retained.flatMap((entry) =>
     entry.generationAttempts === undefined ? [] : [entry.generationAttempts],
   );
+  const latest = retained.at(-1);
+  const effort = latest?.actual?.modelMismatch ? undefined : latest;
   const latestUsage = [...retained]
     .reverse()
     .find(
@@ -287,7 +289,7 @@ export const formatRouterUIUsage = (
     `Classifier cost: ${advisorCosts.length ? usdFine(advisorCosts.reduce((sum, cost) => sum + cost, 0)) : 'unknown'} · coverage ${advisorCosts.length}/${samples.length}`,
     'Cost source: Pi usage estimates (registry/SDK/custom tariffs); not bills or quota usage.',
     `Cost-source coverage: ${retained.filter((entry) => entry.costSource === 'pi-usage-estimate').length}/${retained.length} generation observations`,
-    `Effort: delegated ${retained.at(-1)?.delegatedThinking ?? 'unknown'} · SDK message ${retained.at(-1)?.messageThinking ?? 'unreported'} · transmitted/served unknown`,
+    `Effort: delegated ${effort?.delegatedThinking ?? 'unknown'} · SDK message ${effort?.messageThinking ?? 'unreported'} · transmitted/served unknown`,
     'Task acceptance: external / not observed; routing observations are not completed tasks.',
     'Advice excluded from generation budget.',
     'Host totals overlap. Do not add; no savings estimate.',
@@ -300,7 +302,7 @@ export const formatRouterUISnapshot = (
 ): string =>
   [
     `Router / ${snapshot.profile} · ${snapshot.lifecycle}`,
-    `Actual: ${route(snapshot.actual)}`,
+    `${snapshot.actual?.modelMismatch ? 'Route' : 'Actual'}: ${route(snapshot.actual)}`,
     routeReason(snapshot),
     `Mode: ${formatMode(snapshot)}`,
     ...(snapshot.runtime ? [engineLine(snapshot.runtime)] : []),
