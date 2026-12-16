@@ -3,6 +3,7 @@ import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { describe, expect, it } from 'vitest';
 import {
   buildClassifierContext,
+  currentGoalExcerpt,
   estimateClassifierTextTokens,
   notificationMessageIndices,
 } from './context';
@@ -613,4 +614,117 @@ describe('native notification provenance', () => {
       ).toEqual([]);
     },
   );
+});
+
+describe('classifier evidence masking before truncation', () => {
+  it.each([
+    'Authorization: Bearer HIDDEN',
+    'proxy-authorization: Basic HIDDEN',
+    'Authorization: Bearer\r\n  HIDDEN',
+    'Set-Cookie: session=HIDDEN; secure',
+    'X-API-Key: HIDDEN',
+    'export AWS_SECRET_ACCESS_KEY=HIDDEN',
+    'clientSecret = "HIDDEN with spaces"',
+    `db_password='multiline\nHIDDEN'`,
+    JSON.stringify({ nested: { refreshToken: 'HIDDEN' } }),
+    JSON.stringify({ text: JSON.stringify({ apiKey: 'HIDDEN' }) }),
+    'https://user:HIDDEN@fixture.invalid',
+    'ghp_HIDDEN github_pat_HIDDEN sk-proj-HIDDEN',
+    'eyJabc.HIDDEN.ABCDEFG',
+    'HIDDEN\n-----END ENCRYPTED PRIVATE KEY-----',
+    '-----BEGIN OPENSSH PRIVATE KEY-----\nHIDDEN',
+  ])('masks %s without modifying source messages', (secret) => {
+    const context = { messages: [user(`${secret}\npublic`)] };
+    const result = buildClassifierContext(context, 1000);
+    expect(result.state.currentRequest.text).not.toContain('HIDDEN');
+    expect(context.messages[0]?.content).toContain('HIDDEN');
+  });
+
+  it('masks a split private key and API token before clipping goals and tool blocks', () => {
+    const context: Context = {
+      messages: [
+        {
+          role: 'user',
+          timestamp: 1,
+          content: [
+            { type: 'text', text: 'inspect -----BEG' },
+            { type: 'text', text: 'IN RSA PRIVATE KEY-----\nHIDDEN' },
+            {
+              type: 'text',
+              text: '\n-----END RSA PRIVATE KEY-----\nkeep this',
+            },
+          ],
+        },
+        {
+          ...tool(''),
+          content: [
+            { type: 'text', text: `${'x'.repeat(2000)} sk-pr` },
+            { type: 'text', text: `oj-${'HIDDEN'.repeat(1000)}` },
+          ],
+        },
+        tool(
+          `debug\n${'z'.repeat(2000)}\nTOKEN=${'HIDDEN'.repeat(1000)}`,
+          true,
+        ),
+      ],
+    };
+    const result = buildClassifierContext(context, 100, {
+      ...options,
+      toolResults: 'recent',
+    });
+    expect(result.state.currentRequest.text).toBe(
+      'inspect [masked]\nkeep this',
+    );
+    expect(
+      result.state.recentToolEvidence.map((entry) => entry.truncated),
+    ).toEqual([true, true]);
+    expect(JSON.stringify(result.state)).not.toMatch(/HIDDEN|DEN|PRIVATE KEY/);
+    expect(
+      result.metrics.currentRequestTokens + result.metrics.toolTokens,
+    ).toBeLessThanOrEqual(100);
+    expect(currentGoalExcerpt(context, 20)).toEqual(
+      result.state.currentRequest,
+    );
+    const longGoal = {
+      messages: [
+        user(`review ${'x'.repeat(5000)}\napi_key=${'HIDDEN'.repeat(1000)}`),
+      ],
+    };
+    const anchor = currentGoalExcerpt(longGoal, 20);
+    expect(anchor.truncated).toBe(true);
+    expect(anchor.text).not.toContain('HIDDEN');
+    expect(estimateClassifierTextTokens(anchor.text)).toBeLessThanOrEqual(20);
+  });
+});
+
+it('does not expose middle fragments of a private key spread across selected loop messages', () => {
+  const result = buildClassifierContext(
+    {
+      messages: [
+        user('debug the parser'),
+        tool('-----BEGIN RSA PRIVATE KEY-----'),
+        message({ content: [{ type: 'text', text: 'HIDDEN' }] }),
+        tool('HIDDEN', true),
+        tool('-----END RSA PRIVATE KEY-----\nsafe next line'),
+      ],
+    },
+    1000,
+    { ...options, toolResults: 'recent' },
+  );
+  expect(JSON.stringify(result.state)).not.toContain('HIDDEN');
+  expect(JSON.stringify(result.state)).toContain('safe next line');
+});
+
+it('does not lose a credential boundary while masking another text block', () => {
+  const content = ['inspect', 'sk-proj-HIDDEN', '\napi_key=HIDDEN'].map(
+    (text) => ({ type: 'text' as const, text }),
+  );
+  const { state } = buildClassifierContext(
+    { messages: [{ role: 'user', timestamp: 1, content }] },
+    100,
+  );
+  expect(state.currentRequest.text).not.toContain('HIDDEN');
+  expect(
+    currentGoalExcerpt({ messages: [user('review task-documents')] }, 100).text,
+  ).toBe('review task-documents');
 });

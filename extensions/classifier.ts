@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   activityForPhase,
   buildChoicePayload,
@@ -17,6 +17,8 @@ import {
   estimateClassifierTextTokens,
 } from './context';
 import { isRouterActivity, parseCanonicalModelRef } from './domain';
+import type { ClassifierCircuitScope } from './privacy/classifier-circuit';
+import { maskClassifierText } from './privacy/classifier-text';
 import type {
   AdvisorConfig,
   ClassifierDependencies,
@@ -26,6 +28,8 @@ import type {
   ClassifierRequest,
   ClassifierResult,
 } from './types';
+
+export { createClassifierCircuit } from './privacy/classifier-circuit';
 
 const MAX_RESPONSE_BYTES = 65536;
 
@@ -64,7 +68,9 @@ export const runClassifierDetailed = async (
   rawConfig: AdvisorConfig | undefined,
   request: ClassifierRequest,
   registry: ClassifierRegistry,
-  dependencies: ClassifierDependencies = {},
+  dependencies: ClassifierDependencies & {
+    circuit?: ClassifierCircuitScope;
+  } = {},
 ): Promise<ClassifierResult> => {
   const now = dependencies.now ?? (() => performance.now());
   const start = now();
@@ -93,14 +99,21 @@ export const runClassifierDetailed = async (
       advisorForProfile(rawConfig, request.profile),
       [],
     );
+    const activeGoal =
+      request.activeGoal && typeof request.activeGoal.text === 'string'
+        ? {
+            text: maskClassifierText(request.activeGoal.text),
+            truncated: request.activeGoal.truncated,
+          }
+        : undefined;
     if (
       !config?.enabled ||
       !request.profile?.models.includes(config.model) ||
       (request.askContinuity && !request.activityCandidates) ||
       (request.activeGoal !== undefined &&
-        (typeof request.activeGoal.text !== 'string' ||
-          typeof request.activeGoal.truncated !== 'boolean' ||
-          estimateClassifierTextTokens(request.activeGoal.text) >
+        (!activeGoal ||
+          typeof activeGoal.truncated !== 'boolean' ||
+          estimateClassifierTextTokens(activeGoal.text) >
             Math.min(256, Math.floor(config.maxStateTokens / 4)))) ||
       !request.context ||
       !Array.isArray(request.context.messages) ||
@@ -135,9 +148,7 @@ export const runClassifierDetailed = async (
     const selectedContext = buildClassifierContext(
       request.context,
       config.maxStateTokens -
-        (request.activeGoal
-          ? estimateClassifierTextTokens(request.activeGoal.text)
-          : 0),
+        (activeGoal ? estimateClassifierTextTokens(activeGoal.text) : 0),
       config.context,
       request.notificationIndices,
     );
@@ -146,7 +157,7 @@ export const runClassifierDetailed = async (
       request.candidates,
       request.activityCandidates,
       request.askRoute,
-      request.activeGoal,
+      activeGoal,
       request.askContinuity,
     );
     metrics = {
@@ -185,6 +196,7 @@ export const runClassifierDetailed = async (
     }, remaining);
     const boundedFetch: typeof fetch = async (input, init) => {
       controller.signal.throwIfAborted();
+      failure = 'network-error';
       metrics.attempts = (metrics.attempts ?? 0) + 1;
       const signal = init?.signal
         ? AbortSignal.any([controller.signal, init.signal])
@@ -225,6 +237,8 @@ export const runClassifierDetailed = async (
       });
       if (controller.signal.aborted) return result(failure);
       if (now() >= deadline) return result('deadline');
+      if (!classified) return result('invalid-response');
+      if (classified.stopReason === 'stop') failure = 'invalid-response';
       for (const [field, tokens] of [
         ['actualInputTokens', classified.usage?.input],
         ['actualOutputTokens', classified.usage?.output],
@@ -333,7 +347,34 @@ export const runClassifierDetailed = async (
         relation,
       );
     };
-    return await Promise.race([work(), stopped]);
+    const scope = dependencies.circuit;
+    if (controller.signal.aborted || (scope && !scope.isCurrent()))
+      return result('cancelled');
+    const identity = () =>
+      createHash('sha256')
+        .update(
+          JSON.stringify([scope?.profileName, rawConfig, request.profile]),
+        )
+        .digest('hex');
+    const key = scope ? identity() : '';
+    const finish = scope?.breaker.begin(scope.config, key, now);
+    if (scope && !finish) return result('unavailable');
+    let observation: ClassifierDiagnostics | undefined;
+    try {
+      const output = await Promise.race([work(), stopped]).catch(() =>
+        result(failure),
+      );
+      if (
+        scope &&
+        !request.signal?.aborted &&
+        scope.isCurrent() &&
+        identity() === key
+      )
+        observation = output.diagnostics;
+      return output;
+    } finally {
+      finish?.(observation);
+    }
   } catch {
     return result(failure);
   } finally {

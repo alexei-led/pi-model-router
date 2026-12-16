@@ -2,6 +2,10 @@ import type { Context, Message } from '@earendil-works/pi-ai';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { DEFAULT_CLASSIFIER_CONTEXT } from './constants';
 import { isObjectRecord } from './domain';
+import {
+  maskClassifierParts,
+  maskClassifierText,
+} from './privacy/classifier-text';
 import type {
   ClassifierContextConfig,
   ClassifierContextMetrics,
@@ -26,13 +30,15 @@ export const extractTextFromContent = (
     .join('\n');
 };
 
-const textOnly = (message: Message): string =>
+const textOnly = (message: Message, boundary?: { open: boolean }): string =>
   typeof message.content === 'string'
-    ? message.content
-    : message.content
-        .filter((part) => part.type === 'text')
-        .map((part) => part.text)
-        .join('\n');
+    ? maskClassifierText(message.content, boundary)
+    : maskClassifierParts(
+        message.content
+          .filter((part) => part.type === 'text')
+          .map((part) => part.text),
+        boundary,
+      );
 
 const messageKey = (
   timestamp: number,
@@ -194,9 +200,26 @@ export const buildClassifierContext = (
     options.currentLoopMessages > 0
       ? loopMessages.slice(-options.currentLoopMessages)
       : [];
+  const currentToolResults = currentLoop.filter(
+    (message) => message.role === 'toolResult',
+  );
+  const loopToolSelection =
+    options.toolResults === 'recent'
+      ? currentToolResults
+      : options.toolResults === 'last'
+        ? currentToolResults.slice(-1)
+        : options.toolResults === 'last-error'
+          ? currentToolResults
+              .slice(-1)
+              .filter((message) => message.isError === true)
+          : [];
   const goalBudget = currentLoop.length ? Math.floor(budget / 2) : budget;
+  const boundary = { open: false };
   const state: ClassifierContextState = {
-    currentRequest: excerpt(current ? textOnly(current) : '', goalBudget),
+    currentRequest: excerpt(
+      current ? textOnly(current, boundary) : '',
+      goalBudget,
+    ),
     recentDialogue: [],
     recentToolEvidence: [],
   };
@@ -220,9 +243,20 @@ export const buildClassifierContext = (
     turn: number;
     scope: 'current' | 'previous' | 'notification';
   }[] = [];
+  // Preserve key boundaries across selected progress and tool messages, even
+  // when history is later allocated in reverse priority or clipped away.
+  const loopText = new Map<Message, string>();
+  for (const message of currentLoop) {
+    if (
+      message.role === 'assistant' ||
+      message.role === 'user' ||
+      (message.role === 'toolResult' && loopToolSelection.includes(message))
+    )
+      loopText.set(message, textOnly(message, boundary).trim());
+  }
   const loopDialogue = currentLoop.flatMap((message, index) => {
     if (message.role !== 'assistant' && message.role !== 'user') return [];
-    const text = textOnly(message).trim();
+    const text = loopText.get(message);
     return text
       ? [
           {
@@ -280,21 +314,8 @@ export const buildClassifierContext = (
     historyBudget -= selectedTokens;
     remaining -= selectedTokens;
   }
-  const currentToolResults = currentLoop.filter(
-    (message) => message.role === 'toolResult',
-  );
-  const loopToolSelection =
-    options.toolResults === 'recent'
-      ? currentToolResults
-      : options.toolResults === 'last'
-        ? currentToolResults.slice(-1)
-        : options.toolResults === 'last-error'
-          ? currentToolResults
-              .slice(-1)
-              .filter((message) => message.isError === true)
-          : [];
   const loopTools = loopToolSelection.flatMap((message) => {
-    const text = textOnly(message).trim();
+    const text = loopText.get(message);
     return text
       ? [{ text, isError: message.isError === true, scope: 'current' as const }]
       : [];

@@ -301,3 +301,159 @@ it('uses the final provider if the independent first backup is also unavailable'
   vi.setSystemTime(now + 300_000);
   expect((await s.result(4)).result.model).toBe('opus');
 });
+
+it('backs off confirmed shared quota failures and clears only on a matching post-expiry success', () => {
+  const config = fixture().state.currentConfig;
+  let now = 1_000_000;
+  const holds = createProviderHolds(() => now);
+  const opus = 'claude-work/opus';
+  const sonnet = 'claude-work/sonnet';
+  const quota = observeDelegateFailure('openai-responses', {}).classify(
+    '429 {"code":"subscription_sharing_usage_limit_exceeded"}',
+  );
+  const record = () => holds.record(config, opus, quota);
+  for (const minutes of [15, 30, 60, 120, 120]) {
+    const end = now + minutes * 60_000;
+    expect(record()).toMatchObject({
+      kind: 'quota',
+      scope: 'claude-plan',
+      until: end,
+      resetKnown: false,
+    });
+    expect(holds.lookup(config, sonnet)?.until).toBe(end);
+    expect(holds.lookup(config, 'openai-work/sol')).toBeUndefined();
+    holds.success(sonnet, now, config);
+    now = end;
+    expect(holds.lookup(config, opus)).toBeUndefined();
+  }
+  holds.success(sonnet, now, config);
+  expect(record()?.until).toBe(now + 15 * 60_000);
+});
+
+it('never counts a substituted answer as a successful quota recovery', async () => {
+  const now = clock();
+  const s = fixture();
+  const quota = () =>
+    events(
+      rejected('429 {"type":"subscription_sharing_usage_limit_exceeded"}'),
+    );
+  s.delegate.mockReturnValueOnce(quota());
+  await s.result(1);
+  vi.setSystemTime(now + 15 * 60_000);
+  s.delegate.mockReturnValueOnce(
+    events({
+      type: 'done',
+      reason: 'stop',
+      message: message({
+        provider: 'claude-work',
+        model: 'opus',
+        responseModel: 'sonnet',
+      }),
+    }),
+  );
+  await s.result(2);
+  s.delegate.mockReturnValueOnce(quota());
+  await s.result(3);
+  vi.setSystemTime(now + 30 * 60_000);
+  await s.result(4);
+  vi.setSystemTime(now + 45 * 60_000);
+  await s.result(5);
+  expect(s.calls()).toEqual([
+    'opus',
+    'sol',
+    'opus',
+    'opus',
+    'sol',
+    'sol',
+    'opus',
+  ]);
+});
+
+it.each([
+  '0',
+  'not a date',
+  '99999999999',
+  'Thu, 03 Dec 2026 10:00:00 GMT trailing',
+  '90',
+])(
+  'requires credible timing to expire hard billing holds: %s',
+  async (retryAfter) => {
+    let time = Date.UTC(2026, 10, 19, 12);
+    const now = () => time;
+    const config = fixture().state.currentConfig;
+    const holds = createProviderHolds(now);
+    const evidence = observeDelegateFailure('openai-responses', {}, now);
+    await evidence.options.onResponse?.(
+      { status: 402, headers: { 'Retry-After': retryAfter } },
+      model(),
+    );
+    const hold = holds.record(
+      config,
+      'claude-work/opus',
+      evidence.classify('{"code":"credit_balance_too_low"}'),
+    );
+    const timed = retryAfter === '90';
+    expect(hold).toMatchObject({
+      kind: 'billing',
+      resetKnown: timed,
+      until: timed ? time + 90_000 : Infinity,
+    });
+    time += 90_000;
+    expect(holds.lookup(config, 'claude-work/sonnet')?.kind).toBe(
+      timed ? undefined : 'billing',
+    );
+  },
+);
+
+it('auth rejection wins over conflicting shared plan headers', async () => {
+  const s = fixture();
+  s.delegate.mockImplementationOnce((target, _context, options) => {
+    void options?.onResponse?.(
+      {
+        status: 429,
+        headers: {
+          'anthropic-ratelimit-unified-status': 'rejected',
+          'anthropic-ratelimit-unified-representative-claim': 'five_hour',
+        },
+      },
+      target,
+    );
+    return events(rejected('{"type":"authentication_error"}'));
+  });
+  expect((await s.result(1)).result.stopReason).toBe('error');
+  await s.result(2);
+  expect(s.calls()).toEqual(['opus', 'opus']);
+});
+
+it('does not start a hold or replay on a thrown abort after limit headers', async () => {
+  const s = fixture();
+  s.delegate.mockImplementationOnce((target, _context, options) => {
+    void options?.onResponse?.(
+      { status: 429, headers: { 'retry-after': '90' } },
+      target,
+    );
+    throw new DOMException('cancelled', 'AbortError');
+  });
+  expect((await s.result(1)).result.stopReason).toBe('aborted');
+  await s.result(2);
+  expect(s.calls()).toEqual(['opus', 'opus']);
+});
+
+it('does not replay if an adapter emits completed text without prior deltas', async () => {
+  const s = fixture();
+  s.delegate.mockReturnValueOnce(
+    events(
+      {
+        type: 'text_end',
+        contentIndex: 0,
+        content: 'partial',
+        partial: message(),
+      },
+      rejected('429 overloaded'),
+    ),
+  );
+  const { result } = await s.result(1);
+  expect(isRetryableAssistantError(result)).toBe(false);
+  expect(result.stopReason).toBe('error');
+  expect(s.calls()).toEqual(['opus']);
+});
