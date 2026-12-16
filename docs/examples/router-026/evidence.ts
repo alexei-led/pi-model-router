@@ -6,6 +6,7 @@ import {
 } from '../../../extensions/domain';
 import {
   capabilityCoverage,
+  isEvidenceDate,
   resolveCapability,
 } from '../../../extensions/evidence/capability';
 import { ROUTER_ACTIVITIES } from '../../../extensions/types';
@@ -42,8 +43,7 @@ export const convertEvidence = (rows: unknown, nowMs = Date.now()) => {
       model.length > 512 ||
       !/^(?!router\/)[\w.-]+(?:\/[\w.@:~+-]+)+$/.test(model) ||
       !isThinkingLevel(thinking) ||
-      typeof observation.date !== 'string' ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(observation.date) ||
+      !isEvidenceDate(observation.date) ||
       Date.parse(observation.date) > nowMs
     )
       return invalid();

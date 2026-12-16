@@ -230,6 +230,15 @@ describe('offline evidence tooling', () => {
       ]),
     );
   });
+  it('keeps zoned timestamps through conversion and coverage without accepting future instants', () => {
+    const observation = { ...row, date: '2026-02-01T00:30:00+01:00' };
+    const now = Date.parse('2026-01-31T23:30:00Z');
+    const converted = convertEvidence([observation], now);
+    expect(evidenceCoverage(converted, now)[0]?.efforts).toContainEqual(
+      expect.objectContaining({ thinking: 'low', private: 2 }),
+    );
+    expect(() => convertEvidence([observation], now - 1)).toThrow();
+  });
   it.each([
     {},
     { model: 'router/auto' },
