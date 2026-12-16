@@ -6,6 +6,7 @@ import type {
 } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { EngineSnapshot } from './engine/snapshot';
+import type { CapabilityRating } from './evidence/capability';
 import type { DecisionObservation } from './observability/records';
 import type { DecisionStats } from './observability/stats';
 
@@ -687,6 +688,9 @@ export interface RouterUIControlTransaction {
   changes: readonly RouterUIControlChange[];
 }
 export interface RouterUIRoute {
+  /** Only the live, registered response ID. Retained decisions preserve mismatch alone. */
+  reportedModel?: string | undefined;
+  modelMismatch?: boolean | undefined;
   activity?: RouterActivity | undefined;
   routeCell?: RouterActivity | undefined;
   tier: RouterTier;
@@ -725,12 +729,21 @@ export interface RouterUIRouteCellState {
   thinking?: ThinkingLevel | undefined;
   fallbacks: readonly string[];
 }
+export interface RouterUIRouteMetadata {
+  billing: Billing;
+  cache: CachePolicy['mode'];
+  sharing: EffortCacheSharing;
+  autoUse: AutoUse;
+  ownHistory: boolean;
+  rating: CapabilityRating | undefined;
+}
 export type RouterUIRoutePreference = {
   mode: ResolvedMode;
 } & (
   | {
       status: 'eligible';
       route: Readonly<RoutePair>;
+      metadata?: RouterUIRouteMetadata | undefined;
       lever: ModeLever;
       sourceTier: RouterTier;
       bypass?: 'pin' | 'effort' | 'activity-off' | undefined;
@@ -794,6 +807,9 @@ export interface RouterUIAdviceObservation {
   costUsd?: number | undefined;
 }
 export interface RouterUIHistoryEntry {
+  /** A different profile generated between these two profile-filtered rows. */
+  afterGap?: boolean;
+  failed?: boolean | undefined;
   reason?: RoutingReasonCode | undefined;
   reviewOnly?: boolean | undefined;
   actual?: RouterUIRoute | undefined;
@@ -820,7 +836,7 @@ export const ROUTER_UI_POLICY_CONTROLS = {
   Record<keyof RouterUIControls, keyof RouterSwitchPolicy>
 >;
 export type RouterUIPolicyControl = keyof typeof ROUTER_UI_POLICY_CONTROLS;
-export type RouterUIPolicySource = 'config' | 'mode' | 'session';
+export type RouterUIPolicySource = 'config' | 'profile' | 'mode' | 'session';
 /** A pin bypasses the whole mode; an effort override, only the listed tiers. */
 export type RouterModeBypass = 'pin' | readonly RouterTier[];
 /** Presentation only: no credentials, transcript text or remote explanations. */
@@ -847,6 +863,8 @@ export interface RouterUISnapshot {
   loggingEnabled: boolean;
   mode: ResolvedMode;
   modeBypass?: RouterModeBypass | undefined;
+  policy?: Readonly<RouterSwitchPolicy> | undefined;
+  coldCreditCapUsd?: number | undefined;
   /** Where each shown switch-policy control value comes from. */
   policySources: Readonly<Record<RouterUIPolicyControl, RouterUIPolicySource>>;
   controls: Readonly<RouterUIControls>;
@@ -854,11 +872,19 @@ export interface RouterUISnapshot {
   pendingRoutes?: boolean | undefined;
   eligible: Readonly<Partial<Record<RouterTier, RouterUIRoute>>>;
   activityRouting: ActivityRouting;
+  genericRoutes?:
+    | readonly {
+        tier: RouterTier;
+        configured: RouterUIRouteCellState;
+        preferred: RouterUIRoutePreference;
+      }[]
+    | undefined;
   activityCells: readonly RouterUIActivityCell[];
   activityPreset?: string | undefined;
   routeCells: readonly RouterUIRouteCell[];
   privacy: {
     advisorEnabled: boolean;
+    context?: Readonly<ClassifierContextConfig> | undefined;
     approvedModels: readonly string[];
     /** Public host capability only; not backend-login attestation. */
     auth: 'available' | 'unavailable' | 'unknown';
@@ -880,7 +906,13 @@ export interface RouterUIComparison {
   /** Replies with both tokens and a known routed cost. */
   replies: number;
 }
+export type RouterUIDiagnostic =
+  | 'decisions'
+  | 'candidates'
+  | 'cache'
+  | 'evidence';
 export interface RouterUIAdapters {
+  diagnostics?: (topic: RouterUIDiagnostic) => readonly string[];
   /** Bound to the owner, branch lifecycle and profile that opened this view. */
   runtimeActions?: RouterRuntimeActions | undefined;
   getSnapshot: () => RouterUISnapshot;

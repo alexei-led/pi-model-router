@@ -13,6 +13,7 @@ import type {
   RouterUIAdapters,
   RouterUIControlChange,
   RouterUIControls,
+  RouterUIDiagnostic,
   RouterUIHistoryEntry,
   RouterUIRouteCell,
   RouterUIRouteCellChange,
@@ -21,26 +22,35 @@ import type {
   RouterUISnapshot,
   RouterUIView,
 } from '../types';
-import { ROUTER_ACTIVITIES, ROUTER_TIERS, ROUTER_UI_VIEWS } from '../types';
+import {
+  ROUTER_ACTIVITIES,
+  ROUTER_TIERS,
+  ROUTER_UI_VIEWS,
+  ROUTING_ENGINES,
+} from '../types';
 import { validateRouterUIControls } from './controls';
+import { engineLine } from './diagnostics';
 import {
   latency,
-  modelName,
   percent,
   TIER_DISPLAY_ORDER,
   tierMeter,
   usdFine,
 } from './format';
+import { movementLines, settingsLines } from './insights';
 import {
   activityRouteLines,
   activityRoutingSummary,
   budgetLines,
   classifierLines,
   formatMode,
+  genericRouteLines,
   historyStatus,
   policySourceNote,
   preferenceLine,
+  recentDecisions,
   formatRoute as route,
+  routeLabel,
   routeReason,
   routerTone,
   routeTimeline,
@@ -293,6 +303,7 @@ export const formatRouterUISnapshot = (
     `Actual: ${route(snapshot.actual)}`,
     routeReason(snapshot),
     `Mode: ${formatMode(snapshot)}`,
+    ...(snapshot.runtime ? [engineLine(snapshot.runtime)] : []),
     ...(snapshot.pendingControls
       ? [
           `Next user turn: pin ${snapshot.pendingControls.pin} (pending; actual unchanged)`,
@@ -309,6 +320,7 @@ export const formatRouterUISnapshot = (
         : tab === 'routes'
           ? [
               activityRoutingSummary(snapshot),
+              ...genericRouteLines(snapshot),
               'Configured activity overrides · not actual',
               ...activityRouteLines(snapshot),
               'Generation rechecks input, context and authentication.',
@@ -360,12 +372,11 @@ export class RouterUIDraft {
   routeState = (
     activity: RouterUIRouteCell['activity'],
     tier: RouterUIRouteCell['tier'],
+    snapshot = this.adapters.getSnapshot(),
   ): RouterUIRouteCellState => {
-    const cell = this.adapters
-      .getSnapshot()
-      .routeCells.find(
-        (entry) => entry.activity === activity && entry.tier === tier,
-      );
+    const cell = snapshot.routeCells.find(
+      (entry) => entry.activity === activity && entry.tier === tier,
+    );
     if (!cell) return { state: 'missing', fallbacks: [] };
     const change = this.routeChanges.get(routeCellKey(activity, tier));
     return change
@@ -387,7 +398,7 @@ export class RouterUIDraft {
     const before = cloneRouteState(
       existing?.before ?? cell.pending ?? cell.current,
     );
-    const current = this.routeState(activity, tier);
+    const current = this.routeState(activity, tier, snapshot);
     const after: RouterUIRouteSelection = {
       model: selection.model,
       thinking: selection.thinking,
@@ -439,14 +450,14 @@ export class RouterUIDraft {
     else
       this.routeChanges.set(key, { activity, tier, before, after: undefined });
   };
-  dirtyRoutes = (): RouterUIRouteCellChange[] =>
+  dirtyRoutes = (
+    snapshot = this.adapters.getSnapshot(),
+  ): RouterUIRouteCellChange[] =>
     [...this.routeChanges.values()].filter((change) => {
-      const cell = this.adapters
-        .getSnapshot()
-        .routeCells.find(
-          (entry) =>
-            entry.activity === change.activity && entry.tier === change.tier,
-        );
+      const cell = snapshot.routeCells.find(
+        (entry) =>
+          entry.activity === change.activity && entry.tier === change.tier,
+      );
       return (
         cell &&
         !routeStateEqual(routeStateForChange(change, cell), change.before)
@@ -571,6 +582,11 @@ export class RouterUIInspector implements Component {
   routeDetails = false;
   usageDetails = false;
   private focus = 0;
+  diagnostic: RouterUIDiagnostic | undefined;
+  private diagnosticContent: readonly string[] = [];
+  private confirmReset = false;
+  private feedback = '';
+  private pageStep = 5;
   private scroll = 0;
   private disposed = false;
   private unsubscribe: () => void;
@@ -639,6 +655,9 @@ export class RouterUIInspector implements Component {
   };
   selectTab = (name: string): void => {
     this.routesOpen = false;
+    this.diagnostic = undefined;
+    this.confirmReset = false;
+    this.feedback = '';
     this.closeRouteModal();
     this.tab = Math.max(
       0,
@@ -674,6 +693,9 @@ export class RouterUIInspector implements Component {
       this.close('close');
       return;
     }
+    if (this.diagnostic)
+      this.diagnosticContent =
+        this.adapters.diagnostics?.(this.diagnostic) ?? [];
     if (this.history !== this.snapshot.history) {
       this.history = this.snapshot.history;
       this.usage = formatRouterUIUsage(this.history);
@@ -689,7 +711,7 @@ export class RouterUIInspector implements Component {
     this.timeoutInput.setValue(String(this.editor.draft.timeout));
   };
   private fields = (): readonly (keyof RouterUIControls)[] => {
-    if (this.routesOpen) return [];
+    if (this.routesOpen || this.diagnostic) return [];
     if (this.currentTab() === 'classifier') return classifierFields;
     if (this.currentTab() !== 'settings') return [];
     return this.advanced
@@ -702,29 +724,79 @@ export class RouterUIInspector implements Component {
       this.routeDetails = !this.routeDetails;
     else this.details = !this.details;
   };
-  private actions = (): string[] => [
-    ...(this.currentTab() === 'now' ? ['Why this route?'] : []),
-    ...(this.currentTab() === 'routes' && this.snapshot.routeCells.length
-      ? ['Edit cell']
-      : []),
-    ...(this.currentTab() === 'usage'
-      ? [this.usageDetails ? 'Less detail' : 'Details']
-      : this.currentTab() === 'routes'
-        ? [this.routeDetails ? 'Less detail' : 'Details']
-        : []),
-    ...(this.currentTab() === 'settings'
-      ? [this.advanced ? 'Less settings' : 'Advanced']
-      : []),
-    ...(['settings', 'classifier'].includes(this.currentTab())
-      ? [
-          ...(this.editor.dirty().length ? ['Apply', 'Discard'] : []),
-          ...(this.editor.canUndo() && !this.editor.dirty().length
-            ? ['Undo']
+  private topics = (): RouterUIDiagnostic[] => {
+    if (!this.adapters.diagnostics) return [];
+    switch (this.currentTab()) {
+      case 'now':
+        return ['candidates'];
+      case 'routes':
+        return ['evidence'];
+      case 'usage':
+        return ['decisions', 'cache'];
+      default:
+        return [];
+    }
+  };
+  showDiagnostic = (topic: RouterUIDiagnostic | undefined): void => {
+    this.diagnostic = topic;
+    this.diagnosticContent = topic
+      ? (this.adapters.diagnostics?.(topic) ?? [])
+      : [];
+    this.focus = 0;
+    this.scroll = 0;
+  };
+  private runtimeButtons = () => {
+    const service = this.adapters.runtimeActions;
+    if (!service) return [];
+    if (this.currentTab() === 'now')
+      return [
+        { label: 'Effort up', run: () => service.setEffort('up') },
+        { label: 'Effort down', run: () => service.setEffort('down') },
+        { label: 'Cancel effort', run: () => service.setEffort('cancel') },
+      ];
+    if (this.currentTab() !== 'settings') return [];
+    return [
+      ...ROUTING_ENGINES.map((engine) => ({
+        label: `Engine: ${engine}`,
+        run: () => service.setEngine(engine),
+      })),
+      { label: 'Inherit engine', run: () => service.setEngine(undefined) },
+      {
+        label: this.confirmReset ? 'Confirm reset' : 'Reset learning',
+        run: service.resetCache,
+      },
+    ];
+  };
+  private actions = (): string[] =>
+    this.diagnostic
+      ? ['Back']
+      : [
+          ...(this.currentTab() === 'now' ? ['Why this route?'] : []),
+          ...(this.currentTab() === 'routes' && this.snapshot.routeCells.length
+            ? ['Edit cell']
             : []),
-        ]
-      : []),
-    'Done',
-  ];
+          ...(this.currentTab() === 'usage'
+            ? [this.usageDetails ? 'Less detail' : 'Details']
+            : this.currentTab() === 'routes'
+              ? [this.routeDetails ? 'Less detail' : 'Details']
+              : []),
+          ...(this.currentTab() === 'settings'
+            ? [this.advanced ? 'Less settings' : 'Advanced']
+            : []),
+          ...(['settings', 'classifier'].includes(this.currentTab())
+            ? [
+                ...(this.editor.dirty().length ? ['Apply', 'Discard'] : []),
+                ...(this.editor.canUndo() && !this.editor.dirty().length
+                  ? ['Undo']
+                  : []),
+              ]
+            : []),
+          ...this.topics().map(
+            (topic) => topic[0]?.toUpperCase() + topic.slice(1),
+          ),
+          ...this.runtimeButtons().map((button) => button.label),
+          'Done',
+        ];
   private selectedRouteCell = (): RouterUIRouteCell | undefined =>
     this.snapshot.routeCells.find(
       (cell) =>
@@ -750,7 +822,11 @@ export class RouterUIInspector implements Component {
     this.scroll = 0;
     this.routeList = new SelectList(
       cells.map((cell) => {
-        const state = this.editor.routeState(cell.activity, cell.tier);
+        const state = this.editor.routeState(
+          cell.activity,
+          cell.tier,
+          this.snapshot,
+        );
         return {
           value: routeCellKey(cell.activity, cell.tier),
           label: routeCellKey(cell.activity, cell.tier),
@@ -1020,12 +1096,13 @@ export class RouterUIInspector implements Component {
     const state = this.editor.routeState(
       this.routeCellSelection.activity,
       this.routeCellSelection.tier,
+      this.snapshot,
     );
     const current = cell?.current;
     const effective = cell?.effectiveThinking;
     const pending = cell?.pending;
     const draft = this.editor
-      .dirtyRoutes()
+      .dirtyRoutes(this.snapshot)
       .some(
         (change) =>
           change.activity === this.routeCellSelection.activity &&
@@ -1109,6 +1186,66 @@ export class RouterUIInspector implements Component {
     this.routeSearchInput.invalidate();
     this.routeList?.invalidate();
   };
+  private activate = (action: string | undefined): void => {
+    if (action === 'Back') this.showDiagnostic(undefined);
+    const topic = this.topics().find((item) => item === action?.toLowerCase());
+    if (topic) this.showDiagnostic(topic);
+    const button = this.runtimeButtons().find((item) => item.label === action);
+    if (button) {
+      if (action === 'Reset learning') {
+        this.confirmReset = true;
+        this.feedback =
+          'Enter to clear local learning, reviews and replay · Esc cancel';
+      } else {
+        this.confirmReset = false;
+        try {
+          this.feedback = button.run()
+            ? `${action === 'Confirm reset' ? 'Local learning reset' : action} ✓`
+            : 'Unavailable · reopen router';
+        } catch {
+          this.feedback = 'Unavailable · reopen router';
+        }
+        this.refresh();
+      }
+    }
+    if (action === 'Why this route?') {
+      this.details = !this.details;
+      this.scroll = this.details ? Number.MAX_SAFE_INTEGER : 0;
+    }
+    if (action === 'Advanced' || action === 'Less settings') {
+      this.advanced = !this.advanced;
+      this.focus = this.advanced ? 2 : 1;
+      this.scroll = 0;
+    }
+    if (action === 'Details' || action === 'Less detail') this.toggleDetails();
+    if (action === 'Edit cell') {
+      this.routesOpen = true;
+      this.routeFocus = 0;
+      this.scroll = 0;
+    }
+    if (action === 'Apply')
+      void this.editor.apply().then(() => {
+        if (!this.disposed) {
+          this.syncInputs();
+          this.refresh();
+        }
+      });
+    if (action === 'Discard') {
+      this.editor.discard();
+      this.syncInputs();
+    }
+    if (action === 'Undo')
+      void this.editor.undo().then(() => {
+        if (!this.disposed) {
+          this.syncInputs();
+          this.refresh();
+        }
+      });
+    if (action === 'Done') {
+      this.close('close');
+      return;
+    }
+  };
   handleInput = (data: string): void => {
     if (this.disposed) return;
     if (this.routesOpen) {
@@ -1116,11 +1253,22 @@ export class RouterUIInspector implements Component {
       this.handleRouteInput(data);
       return;
     }
+    if (matchesKey(data, 'escape') && (this.diagnostic || this.confirmReset)) {
+      this.confirmReset = false;
+      this.feedback = '';
+      this.showDiagnostic(undefined);
+      this.tui.requestRender();
+      return;
+    }
     if (matchesKey(data, 'escape') || this.interrupted(data)) {
       this.close('close');
       return;
     }
     if (this.editor.busy) return;
+    if (!matchesKey(data, 'return')) {
+      this.feedback = '';
+      this.confirmReset = false;
+    }
     const fields = this.fields();
     const field = fields[this.focus - 1];
     if (field !== 'budget' && field !== 'timeout' && /^[1-5]$/u.test(data)) {
@@ -1141,6 +1289,11 @@ export class RouterUIInspector implements Component {
       );
       this.scroll = 0;
     } else if (
+      !field &&
+      (matchesKey(data, 'home') || matchesKey(data, 'end'))
+    ) {
+      this.scroll = matchesKey(data, 'home') ? 0 : Number.MAX_SAFE_INTEGER;
+    } else if (
       matchesKey(data, 'pageUp') ||
       matchesKey(data, 'pageDown') ||
       (!field && (matchesKey(data, 'up') || matchesKey(data, 'down')))
@@ -1150,7 +1303,7 @@ export class RouterUIInspector implements Component {
         this.scroll +
           (matchesKey(data, 'up') || matchesKey(data, 'pageUp') ? -1 : 1) *
             (matchesKey(data, 'pageUp') || matchesKey(data, 'pageDown')
-              ? 5
+              ? this.pageStep
               : 1),
       );
     } else if (field === 'budget' || field === 'timeout') {
@@ -1176,49 +1329,14 @@ export class RouterUIInspector implements Component {
         ];
       Object.assign(this.editor.draft, { [field]: value });
     } else if (matchesKey(data, 'return')) {
-      const action = this.actions()[this.focus - fields.length - 1];
-      if (action === 'Why this route?') this.details = !this.details;
-      if (action === 'Advanced' || action === 'Less settings') {
-        this.advanced = !this.advanced;
-        this.focus = this.advanced ? 2 : 1;
-        this.scroll = 0;
-      }
-      if (action === 'Details' || action === 'Less detail')
-        this.toggleDetails();
-      if (action === 'Edit cell') {
-        this.routesOpen = true;
-        this.routeFocus = 0;
-        this.scroll = 0;
-      }
-      if (action === 'Apply')
-        void this.editor.apply().then(() => {
-          if (!this.disposed) {
-            this.syncInputs();
-            this.refresh();
-          }
-        });
-      if (action === 'Discard') {
-        this.editor.discard();
-        this.syncInputs();
-      }
-      if (action === 'Undo')
-        void this.editor.undo().then(() => {
-          if (!this.disposed) {
-            this.syncInputs();
-            this.refresh();
-          }
-        });
-      if (action === 'Done') {
-        this.close('close');
-        return;
-      }
+      this.activate(this.actions()[this.focus - fields.length - 1]);
     }
     this.tui.requestRender();
   };
   private routeOverview = (): string[] => {
     const s = this.snapshot;
     const order = TIER_DISPLAY_ORDER;
-    const dirty = this.editor.dirtyRoutes();
+    const dirty = this.editor.dirtyRoutes(this.snapshot);
     return [
       this.theme.fg('accent', 'Routes · configured, not actual'),
       `${s.activityRouting === 'on' ? '●' : '○'} Activities ${s.activityRouting} · ${s.activityCells.length} cells · ${formatMode(s)}`,
@@ -1233,7 +1351,7 @@ export class RouterUIInspector implements Component {
               const cell = s.routeCells.find(
                 (entry) => entry.activity === activity && entry.tier === tier,
               );
-              const state = this.editor.routeState(activity, tier);
+              const state = this.editor.routeState(activity, tier, s);
               const marker =
                 state.state === 'builtin'
                   ? 'B'
@@ -1257,12 +1375,14 @@ export class RouterUIInspector implements Component {
       'B built-in · I inherited · O override · — missing · * draft · + queued',
       '',
       'Generic routes',
-      ...order.map((tier) => {
-        const eligible = s.eligible[tier];
-        return eligible
-          ? route(eligible)
-          : `${tierMeter(tier)} ${tier} · not eligible / unknown`;
-      }),
+      ...(s.genericRoutes
+        ? genericRouteLines(s)
+        : order.map((tier) => {
+            const eligible = s.eligible[tier];
+            return eligible
+              ? route(eligible)
+              : `${tierMeter(tier)} ${tier} · not eligible / unknown`;
+          })),
       '',
       ...(this.routeDetails
         ? ['Activity overrides', ...activityRouteLines(s)]
@@ -1280,6 +1400,11 @@ export class RouterUIInspector implements Component {
   private content = (): string[] => {
     const s = this.snapshot;
     const muted = (text: string) => this.theme.fg('muted', text);
+    if (this.diagnostic)
+      return [
+        this.theme.fg('accent', `Inspect ${this.diagnostic} · Esc back`),
+        ...this.diagnosticContent,
+      ];
     if (this.currentTab() === 'routes') return this.routeOverview();
     if (this.currentTab() === 'classifier')
       return classifierLines(s, this.editor.draft.advisor);
@@ -1300,17 +1425,41 @@ export class RouterUIInspector implements Component {
           s.advised.routeCell !== actual?.routeCell);
       const [tierLine, identityLine] = actual
         ? [
-            `${tierMeter(actual.tier)} ${modelName(actual.model)} · ${actual.thinking}${actual.activity ? ` · ${actual.activity}` : ''} ${shortReason(s)}`,
-            `${actual.provider}/${actual.model} · effort ${actual.thinking}`,
+            `${tierMeter(actual.tier)} ${routeLabel(actual)}${actual.activity ? ` · ${actual.activity}` : ''}${actual.modelMismatch ? '' : ` ${shortReason(s)}`}`,
+            `${actual.provider}/${actual.model} · ${actual.modelMismatch ? 'delegated · effort unknown' : `effort ${actual.thinking}`}`,
           ]
         : ['No current generation observed', undefined];
       return [
         this.theme.fg(routerTone(s), tierLine),
         ...(identityLine ? [muted(identityLine)] : []),
+        ...(actual?.modelMismatch
+          ? [
+              this.theme.fg(
+                'warning',
+                `Model mismatch · reported ${actual.reportedModel ? `${actual.provider}/${actual.reportedModel}` : 'ID unavailable'} · served effort unknown; no cache learning`,
+              ),
+            ]
+          : actual && s.runtime
+            ? [
+                muted(
+                  `Delegated · reported ${actual.reportedModel ?? 'ID unknown'} · served effort unverified`,
+                ),
+              ]
+            : []),
         routeReason(s),
-        muted(`${formatMode(s)} · /router mode`),
+        muted(
+          `${formatMode(s)} · ${s.runtime ? engineLine(s.runtime) : '/router mode'}`,
+        ),
+        ...(s.runtime
+          ? [
+              `Next user turn · one-shot effort: ${s.runtime.queuedEffort ?? 'none'}`,
+            ]
+          : []),
         ...(differs
           ? [this.theme.fg('warning', `Proposed · ${route(s.advised)}`)]
+          : []),
+        ...(s.runtime && actual && s.lifecycle !== 'cancelled'
+          ? movementLines(s.runtime)
           : []),
         ...(s.pendingRoutes
           ? [
@@ -1328,7 +1477,7 @@ export class RouterUIInspector implements Component {
                   changes(s.controls, s.pendingControls)
                     .map(
                       (change) =>
-                        `${fieldNames[change.key]} ${display(change.after)}`,
+                        `${fieldNames[change.key]} ${controlDisplay(change.key, change.after)}`,
                     )
                     .join(' · ') +
                   ' (pending)',
@@ -1336,10 +1485,13 @@ export class RouterUIInspector implements Component {
             ]
           : []),
         '',
-        ...(s.history.length
+        ...(s.history.some((entry) => !entry.reviewOnly)
           ? [
-              this.theme.fg('accent', `Recent · ${s.history.length}`),
-              ...routeTimeline(s.history),
+              this.theme.fg(
+                'accent',
+                `Recent decisions · ${s.profile} · continuations grouped`,
+              ),
+              ...recentDecisions(s.history),
             ]
           : [muted('No routing history yet')]),
         ...(this.details
@@ -1350,6 +1502,7 @@ export class RouterUIInspector implements Component {
               `Advice  ${route(s.advised)}`,
               `Pin     ${(s.pendingControls ?? s.controls).pin ?? 'auto'}`,
               historyStatus(s),
+              ...routeTimeline(s.history),
             ]
           : []),
       ];
@@ -1359,6 +1512,7 @@ export class RouterUIInspector implements Component {
       muted(
         `Activities ${s.activityRouting} · ${s.activityCells.length} configured`,
       ),
+      ...settingsLines(s),
       muted('Pin and mode are quick controls; Advanced has session overrides.'),
       ...(this.advanced
         ? [
@@ -1366,12 +1520,16 @@ export class RouterUIInspector implements Component {
             'Session overrides only. No config file writes.',
             'Pins persist until cleared. Credentials and consent remain in user configuration.',
           ]
-        : [muted('Tab to edit · changes apply at the next user turn.')]),
+        : [
+            muted(
+              'Tab to edit · Apply queues draft fields for the next user turn.',
+            ),
+          ]),
     ];
   };
   private statusMessage = (): string => {
     if (this.routesOpen) {
-      if (this.editor.dirtyRoutes().length)
+      if (this.editor.dirtyRoutes(this.snapshot).length)
         return 'Route draft pending · actual route unchanged';
       return this.editor.message || 'Browse routes · no changes';
     }
@@ -1381,6 +1539,68 @@ export class RouterUIInspector implements Component {
         ? 'Draft pending · next user turn'
         : this.editor.message || 'Browse only · no changes')
     );
+  };
+  private footer = (
+    w: number,
+    fieldCount: number,
+    actions: string[],
+    color: (selected: boolean, text: string) => string,
+  ) => {
+    const status = this.statusMessage();
+    const actionIndex = this.routesOpen
+      ? this.routeFocus
+      : this.focus - fieldCount - 1;
+    const actionBar = actions
+      .map((action, i) =>
+        color(i === actionIndex, `${i === actionIndex ? '›' : ''}${action}`),
+      )
+      .join(' | ');
+    return [
+      ...(this.feedback
+        ? [
+            this.theme.fg(
+              this.confirmReset ? 'warning' : 'accent',
+              this.feedback,
+            ),
+          ]
+        : []),
+      ...((
+        this.routesOpen
+          ? this.editor.dirtyRoutes(this.snapshot).length ||
+            this.editor.message ||
+            this.editor.busy
+          : ['settings', 'classifier'].includes(this.currentTab()) &&
+            (this.editor.dirty().length ||
+              this.editor.message ||
+              this.editor.busy)
+      )
+        ? [
+            this.theme.fg(
+              (
+                this.routesOpen
+                  ? this.editor.dirtyRoutes(this.snapshot).length
+                  : this.editor.dirty().length
+              )
+                ? 'warning'
+                : 'muted',
+              this.editor.busy ? 'Applying…' : status,
+            ),
+          ]
+        : []),
+      visibleWidth(actionBar) > w && actions[actionIndex]
+        ? color(true, `›${actions[actionIndex]} · Tab actions`)
+        : actionBar,
+      this.theme.fg(
+        'dim',
+        this.diagnostic
+          ? 'Esc back · ↑↓ scroll · PgUp/Dn · Home/End'
+          : this.routesOpen
+            ? this.routeModal === 'models'
+              ? 'Tab search/results · Enter choose · Esc back'
+              : 'Esc back · Tab focus · Enter select · actual generation unchanged'
+            : 'Esc close · Tab focus · Enter · PgUp/Dn · 1–5 tabs · ←→ tabs/values',
+      ),
+    ];
   };
   render = (width: number): string[] => {
     if (this.tui.terminal.columns >= 100 !== this.wide) {
@@ -1417,61 +1637,19 @@ export class RouterUIInspector implements Component {
             `${this.tab + 1}/${tabs.length} ${tabs[this.tab]} · ←→ tabs`,
           ),
     ];
-    const status = this.statusMessage();
-    const actionIndex = this.routesOpen
-      ? this.routeFocus
-      : this.focus - fields.length - 1;
-    const actionBar = actions
-      .map((action, i) =>
-        color(i === actionIndex, `${i === actionIndex ? '›' : ''}${action}`),
-      )
-      .join(' | ');
-    const footer = [
-      ...((
-        this.routesOpen
-          ? this.editor.dirtyRoutes().length ||
-            this.editor.message ||
-            this.editor.busy
-          : ['settings', 'classifier'].includes(this.currentTab()) &&
-            (this.editor.dirty().length ||
-              this.editor.message ||
-              this.editor.busy)
-      )
-        ? [
-            this.theme.fg(
-              (
-                this.routesOpen
-                  ? this.editor.dirtyRoutes().length
-                  : this.editor.dirty().length
-              )
-                ? 'warning'
-                : 'muted',
-              this.editor.busy ? 'Applying…' : status,
-            ),
-          ]
-        : []),
-      visibleWidth(actionBar) > w && actions[actionIndex]
-        ? color(true, `›${actions[actionIndex]} · Tab actions`)
-        : actionBar,
-      this.theme.fg(
-        'dim',
-        this.routesOpen
-          ? this.routeModal === 'models'
-            ? 'Tab search/results · Enter choose · Esc back'
-            : 'Esc back · Tab focus · Enter select · actual generation unchanged'
-          : 'Esc close · Tab focus · ←→ tabs/values · 1–5 switch tabs · PgUp/Dn',
-      ),
-    ];
-    const body = this.routesOpen
-      ? this.routeContent(w).flatMap((line) => wrapTextWithAnsi(line, w))
-      : this.editor
-          .dirty()
-          .flatMap((change) =>
-            wrapTextWithAnsi(
-              `Draft ${change.key}: ${controlDisplay(change.key, change.before)} → ${controlDisplay(change.key, change.after)}`,
-              w,
-            ),
-          );
+    const footer = this.footer(w, fields.length, actions, color);
+    const body = this.diagnostic
+      ? []
+      : this.routesOpen
+        ? this.routeContent(w).flatMap((line) => wrapTextWithAnsi(line, w))
+        : this.editor
+            .dirty()
+            .flatMap((change) =>
+              wrapTextWithAnsi(
+                `Draft ${change.key}: ${controlDisplay(change.key, change.before)} → ${controlDisplay(change.key, change.after)}`,
+                w,
+              ),
+            );
     let selectedStart = 0;
     let selectedHeight = 1;
     for (const [i, field] of fields.entries()) {
@@ -1519,6 +1697,7 @@ export class RouterUIInspector implements Component {
     if (this.wide && height >= 7)
       height = Math.min(height, header.length + body.length + footer.length);
     const bodyHeight = Math.max(1, height - header.length - footer.length);
+    this.pageStep = Math.min(bodyHeight, 5);
     this.scroll = Math.min(this.scroll, Math.max(0, body.length - bodyHeight));
     // Keep focused controls visible without resetting manually scrolled read-only content.
     if (!this.routesOpen && this.focus > 0 && this.focus <= fields.length) {
@@ -1565,6 +1744,7 @@ export const openRouterInspector = async (
   let details = false;
   let routeDetails = false;
   let usageDetails = false;
+  let diagnostic: RouterUIDiagnostic | undefined;
   const initialRouteCell =
     adapters
       .getSnapshot()
@@ -1599,6 +1779,7 @@ export const openRouterInspector = async (
           component.details = details;
           component.routeDetails = routeDetails;
           component.usageDetails = usageDetails;
+          component.showDiagnostic(diagnostic);
           component.restoreRouteEditor(routeEditor.open, routeEditor.cell);
           return component;
         },
@@ -1619,6 +1800,7 @@ export const openRouterInspector = async (
       details = component?.details ?? details;
       routeDetails = component?.routeDetails ?? routeDetails;
       usageDetails = component?.usageDetails ?? usageDetails;
+      diagnostic = component?.diagnostic;
       routeEditor = component?.routeEditorState() ?? routeEditor;
     } finally {
       component?.dispose();

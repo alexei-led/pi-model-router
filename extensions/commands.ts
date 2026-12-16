@@ -419,10 +419,13 @@ export const registerCommands = (
       state.debugHistory,
     );
     if (ctx.mode === 'tui' && lines.length > 8) {
-      const view =
-        topic === 'cache' || topic === 'decisions'
-          ? '/router usage'
-          : '/router';
+      const view = {
+        candidates: '/router → Candidates',
+        decisions: '/router usage → Decisions',
+        cache: '/router usage → Cache',
+        evidence: '/router routes → Evidence',
+        holds: '/router settings',
+      }[topic];
       lines.splice(
         7,
         lines.length,

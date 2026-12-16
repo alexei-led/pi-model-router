@@ -6,25 +6,28 @@ import type {
   RouterUIRoutePreference,
   RouterUISnapshot,
 } from '../types';
+import { ratingLine } from './diagnostics';
 import {
   count,
   latency,
   modelName,
+  percent,
   replies,
   signedUsd,
   TIER_DISPLAY_ORDER,
   tierMeter,
   usd,
 } from './format';
+import { branchUsageLines, reliabilityLines } from './insights';
 import { controlLabel, PROMPT_CONTROL_LABELS } from './notices';
 
 /** `Opus 5.5 · high`: the model and its effort, as the strip and the Now tab show them. */
-export const routeLabel = (route: RouterUIRoute): string =>
-  `${modelName(route.model)} · ${route.thinking}`;
+export const routeLabel = (route: RouterUIRoute, detailed = false): string =>
+  `${detailed ? `${route.provider}/${route.model}` : modelName(route.model)} · ${route.modelMismatch ? 'mismatch' : route.thinking}`;
 
 export const formatRoute = (route: RouterUIRoute | undefined): string =>
   route
-    ? `${tierMeter(route.tier)} ${route.tier} · ${route.provider}/${route.model} · effort ${route.thinking}${route.activity ? ` · activity ${route.activity}` : route.routeCell ? ` · availability cell ${route.routeCell}` : ''}`
+    ? `${tierMeter(route.tier)} ${route.tier} · ${route.provider}/${route.model} · effort ${route.modelMismatch ? 'unknown (mismatch)' : route.thinking}${route.activity ? ` · activity ${route.activity}` : route.routeCell ? ` · availability cell ${route.routeCell}` : ''}`
     : 'unknown / no observed generation';
 
 export const activityLabel = (
@@ -56,7 +59,44 @@ export const preferenceLine = (
             : value.lever === 'effort'
               ? 'effort step'
               : 'configured pair';
-  return `${label} · ${mode}: ${value.route.model} · effort ${value.route.thinking} · ${detail}${value.fallback ? ' · declared fallback' : ''}`;
+  const metadata = value.metadata;
+  const facts = metadata
+    ? ` · ${ratingLine(metadata.rating)} · billing ${metadata.billing} · cache ${metadata.cache} · effort sharing ${metadata.sharing} · Auto ${metadata.autoUse}${metadata.ownHistory ? ' · own history required' : ''}`
+    : '';
+  return `${label} · ${mode}: ${value.route.model} · effort ${value.route.thinking} · ${detail}${value.fallback ? ' · declared fallback' : ''}${facts}`;
+};
+
+export const genericRouteLines = (snapshot: RouterUISnapshot): string[] => {
+  if (!snapshot.genericRoutes) return [];
+  const preferences = [
+    ...snapshot.genericRoutes
+      .filter((row) => row.configured.model)
+      .map((row) => row.preferred),
+    ...snapshot.routeCells
+      .filter(
+        (cell) =>
+          snapshot.activityRouting === 'on' &&
+          (cell.current.state === 'builtin' ||
+            cell.current.state === 'override'),
+      )
+      .map((cell) => cell.preferred),
+  ];
+  const facts = preferences.flatMap((value) =>
+    value?.status === 'eligible' && value.metadata ? [value.metadata] : [],
+  );
+  const n = preferences.length;
+  return [
+    `Preferred text routes · rated ${facts.filter((f) => f.rating).length}/${n} · declared cache ${facts.filter((f) => f.cache !== 'unknown').length}/${n} · billing ${facts.filter((f) => f.billing !== 'unknown').length}/${n}`,
+    'Preview before Auto, request checks and holds. Unknown is not free.',
+    ...TIER_DISPLAY_ORDER.flatMap((tier) => {
+      const row = snapshot.genericRoutes?.find((entry) => entry.tier === tier);
+      if (!row?.configured.model) return [];
+      return [
+        `${tierMeter(tier)} ${tier} configured: ${row.configured.model} · ${row.configured.thinking} · fallbacks ${row.configured.fallbacks.join(' → ') || 'none'}`,
+        preferenceLine(row.preferred),
+      ];
+    }),
+  ];
 };
 
 export const activityRouteLines = (snapshot: RouterUISnapshot): string[] => [
@@ -105,7 +145,9 @@ export const policySourceNote = (
       ? snapshot.mode.mode === 'balanced'
         ? ' (session)'
         : ' (session, overrides mode)'
-      : '';
+      : source
+        ? ` (${source})`
+        : '';
 };
 
 export const routerTone = (
@@ -113,7 +155,8 @@ export const routerTone = (
 ): 'error' | 'warning' | 'accent' =>
   snapshot.lifecycle === 'failed'
     ? 'error'
-    : snapshot.switchCost?.reason === 'cost-held' ||
+    : snapshot.actual?.modelMismatch ||
+        snapshot.switchCost?.reason === 'cost-held' ||
         ['timeout', 'fallback', 'budget'].includes(snapshot.lifecycle)
       ? 'warning'
       : 'accent';
@@ -134,7 +177,8 @@ export const observedRouteChanges = (
   for (const entry of history.slice(-50)) {
     if (entry.reviewOnly) continue;
     const current = entry.actual;
-    if (!current) {
+    if (entry.afterGap) previous = undefined;
+    if (!current || current.modelMismatch || entry.failed) {
       previous = undefined;
       continue;
     }
@@ -204,10 +248,14 @@ export const shortReason = (snapshot: RouterUISnapshot): string => {
   if (snapshot.lifecycle === 'choosing') return '… choosing';
   if (snapshot.lifecycle === 'cancelled') return '= cancelled';
   if (snapshot.lifecycle === 'failed') return '! failed · /router log';
+  if (snapshot.actual?.modelMismatch) return '! mismatch';
   if (snapshot.lifecycle === 'fallback') return '! fallback';
   if (snapshot.lifecycle === 'budget') return '↓ over budget';
   if (snapshot.costRecovery) return '↑ cost recovery';
   if (snapshot.reason === 'escalation') return '↑ tool errors';
+  const engine = snapshot.runtime?.lastEngine?.result;
+  if (engine?.servedId && engine.proposedId !== engine.servedId)
+    return `… held: ${engine.reason}`;
   const switchCost = snapshot.switchCost;
   if (switchCost?.reason === 'cost-held') {
     const { advised, actual } = snapshot;
@@ -252,6 +300,9 @@ const ordinaryRouteReason = (snapshot: RouterUISnapshot): string => {
   if (snapshot.lifecycle === 'cancelled') return 'Cancelled';
   if (snapshot.lifecycle === 'failed') return 'Generation failed · /router log';
   if (snapshot.lifecycle === 'fallback') return 'Explicit generation fallback';
+  const engine = snapshot.runtime?.lastEngine?.result;
+  if (engine?.servedId && engine.proposedId !== engine.servedId)
+    return `Incumbent retained · ${engine.reason}`;
   if (snapshot.lifecycle === 'budget')
     return 'Over soft budget · baseline kept';
   if (snapshot.costRecovery) return 'Cost recovery · balanced high route';
@@ -325,7 +376,7 @@ export const budgetLines = (snapshot: RouterUISnapshot): string[] => {
       ? `Budget unset · cost ${usd(cost)}`
       : !known
         ? `Cost unknown / ${usd(budget)}`
-        : `${textBar(cost / budget)} ${Math.round((cost / budget) * 100)}% · ${usd(cost)} / ${usd(budget)}`,
+        : `${textBar(cost / budget)} ${percent(cost / budget)} · ${usd(cost)} / ${usd(budget)}`,
     'Catalog prices. Not a bill or cap. Advice excluded.',
   ];
 };
@@ -348,6 +399,44 @@ export const routeTimeline = (
       (change) =>
         `${change.kind === 'model' ? 'Model switch' : change.kind === 'effort' ? 'Effort change' : 'Observed'}: ${change.from ? `${identity(change.from)} → ` : ''}${identity(change.to)}${change.reason ? ` · ${change.reason}` : ''}`,
     );
+};
+
+/** Only explicit continuation/review markers join neighboring generations. */
+export const recentDecisions = (
+  history: readonly RouterUIHistoryEntry[],
+): string[] => {
+  const groups: {
+    first: RouterUIHistoryEntry;
+    last: RouterUIHistoryEntry;
+    requests: number;
+  }[] = [];
+  for (const entry of retainedGenerations(history)) {
+    const previous = groups.at(-1);
+    if (
+      previous?.last.actual &&
+      !previous.last.failed &&
+      !entry.afterGap &&
+      entry.actual &&
+      (entry.reuse === 'continuation' ||
+        entry.reuse === 'same-turn' ||
+        entry.advice?.source === 'review')
+    ) {
+      previous.last = entry;
+      previous.requests++;
+    } else groups.push({ first: entry, last: entry, requests: 1 });
+  }
+  return groups
+    .slice(-4)
+    .reverse()
+    .map(({ first, last, requests }) => {
+      const identity = (entry: RouterUIHistoryEntry) =>
+        entry.actual
+          ? `${tierMeter(entry.actual.tier)} ${routeLabel(entry.actual)}`
+          : 'unknown';
+      const start = identity(first);
+      const end = identity(last);
+      return `${count(requests, 'request')} · ${start}${start === end ? '' : ` → ${end}`} · ${last.failed ? 'failed' : (first.reason ?? 'unknown')}`;
+    });
 };
 
 export const historyStatus = (snapshot: RouterUISnapshot): string =>
@@ -378,7 +467,11 @@ export const classifierLines = (
   selected: string | undefined,
 ): string[] => {
   const last = snapshot.lastAdvice ?? snapshot.advice;
+  const context = snapshot.privacy.context;
   return [
+    ...(selected !== snapshot.controls.advisor
+      ? [`Preview: ${selected ?? 'none'} · not active`]
+      : []),
     classifierStatus(snapshot, selected),
     `Model  ${snapshot.controls.advisor ?? 'not configured'}`,
     `Advice ${snapshot.privacy.advisorEnabled ? 'on' : 'off'} · ${snapshot.profile}`,
@@ -393,6 +486,15 @@ export const classifierLines = (
             : []),
         ]
       : ['No classifier calls observed.']),
+    'Privacy: bounded user, dialogue and permitted tool text only. No images, thinking or tool arguments. Secret masking can miss sensitive text.',
+    ...(context
+      ? [
+          `Previous turns ${context.previousTurns} · loop messages ${context.currentLoopMessages} · tool results ${context.toolResults}`,
+        ]
+      : []),
+    ...(snapshot.runtime
+      ? reliabilityLines(snapshot.runtime.decisionStats)
+      : []),
     'Model selection is session-only; approval and credentials stay in user config.',
     'None skips advice · /router reload restores config.',
   ];
@@ -400,7 +502,8 @@ export const classifierLines = (
 
 interface TierUsage {
   replies: number;
-  costUsd: number;
+  costUsd: number | undefined;
+  unpriced: number;
 }
 
 const tierUsage = (
@@ -410,10 +513,15 @@ const tierUsage = (
   for (const entry of retained) {
     const tier = entry.actual?.tier;
     if (!tier) continue;
-    const row = byTier.get(tier) ?? { replies: 0, costUsd: 0 };
+    const row = byTier.get(tier) ?? {
+      replies: 0,
+      costUsd: undefined,
+      unpriced: 0,
+    };
     row.replies += 1;
     if (entry.generationCostUsd !== undefined)
-      row.costUsd += entry.generationCostUsd;
+      row.costUsd = (row.costUsd ?? 0) + entry.generationCostUsd;
+    else row.unpriced++;
     byTier.set(tier, row);
   }
   return byTier;
@@ -421,10 +529,14 @@ const tierUsage = (
 
 export const usageSummary = (snapshot: RouterUISnapshot): string[] => {
   const retained = retainedGenerations(snapshot.history);
+  const branch = snapshot.runtime
+    ? branchUsageLines(snapshot.runtime.decisionStats)
+    : [];
   if (!retained.length)
     return [
       historyStatus(snapshot),
       'Send a new request with history on to collect decisions.',
+      ...branch,
     ];
   const costs = retained.flatMap((entry) =>
     entry.generationCostUsd === undefined ? [] : [entry.generationCostUsd],
@@ -445,6 +557,7 @@ export const usageSummary = (snapshot: RouterUISnapshot): string[] => {
     Math.max(comparison.yourUsd, comparison.routedUsd) >= 0.005;
   return [
     historyStatus(snapshot),
+    `Profile ${snapshot.profile} · delegated tiers`,
     `${total} catalog · ${replies(retained.length)}`,
     `${count(switches, 'switch', 'switches')} · ${count(efforts, 'effort change')}${unknownRoutes ? ` · ${count(unknownRoutes, 'unknown route')}` : ''}`,
     ...(unpriced ? [`${replies(unpriced)} unpriced: unknown, not free`] : []),
@@ -453,7 +566,7 @@ export const usageSummary = (snapshot: RouterUISnapshot): string[] => {
       const row = byTier.get(tier);
       return row
         ? [
-            `${tierMeter(tier).padEnd(4)} ${tier.padEnd(6)} ${textBar(row.replies / retained.length)} ${replies(row.replies)} ${usd(row.costUsd)}`,
+            `${tierMeter(tier).padEnd(4)} ${tier.padEnd(6)} ${textBar(row.replies / retained.length)} ${replies(row.replies)} ${usd(row.costUsd)}${row.unpriced ? ` · ${row.unpriced} unpriced` : ''}`,
           ]
         : [];
     }),
@@ -465,5 +578,6 @@ export const usageSummary = (snapshot: RouterUISnapshot): string[] => {
         ]
       : []),
     'Catalog prices, not a bill. Advice excluded.',
+    ...branch,
   ];
 };

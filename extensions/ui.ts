@@ -18,14 +18,18 @@ import {
 import {
   clock,
   latency,
-  modelName,
   percent,
   TIER_DISPLAY_ORDER,
   tierMeter,
   usdFine,
 } from './ui/format';
 import { controlLabel } from './ui/notices';
-import { formatMode, routerTone, shortReason } from './ui/presentation';
+import {
+  formatMode,
+  routeLabel,
+  routerTone,
+  shortReason,
+} from './ui/presentation';
 
 export { openRouterInspector } from './ui/inspector';
 
@@ -347,11 +351,7 @@ const routeCore = (
   route: RouterUIRoute,
   statusLine: StatusLineMode | undefined,
 ): string =>
-  `${tierMeter(route.tier)} ${
-    statusLine === 'detailed'
-      ? `${route.provider}/${route.model}`
-      : modelName(route.model)
-  } · ${route.thinking}`;
+  `${tierMeter(route.tier)} ${routeLabel(route, statusLine === 'detailed')}`;
 
 export const updateRouterUIStrip = (
   ctx: ExtensionContext,
@@ -361,7 +361,9 @@ export const updateRouterUIStrip = (
   if (ctx.mode !== 'tui') return;
   const tone = routerTone(snapshot);
   const pending = snapshot.pendingControls;
-  const hasPending = pending !== undefined || snapshot.pendingRoutes === true;
+  const queued = snapshot.runtime?.queuedEffort;
+  const hasPending =
+    pending !== undefined || snapshot.pendingRoutes === true || !!queued;
   const route = snapshot.actual;
   const core = route
     ? routeCore(route, preferences.statusLine)
@@ -373,9 +375,9 @@ export const updateRouterUIStrip = (
   }
   if (!preferences.widgetEnabled) {
     ctx.ui.setWidget('router', undefined);
-    const fault = ['fallback', 'timeout', 'budget', 'failed'].includes(
-      snapshot.lifecycle,
-    );
+    const fault =
+      route?.modelMismatch ||
+      ['fallback', 'timeout', 'budget', 'failed'].includes(snapshot.lifecycle);
     const columns = process.stdout.columns ?? 80;
     ctx.ui.setStatus(
       'router',
@@ -397,8 +399,9 @@ export const updateRouterUIStrip = (
     return;
   }
   ctx.ui.setStatus('router', undefined);
-  const pendingLabel =
-    pending !== undefined
+  const pendingLabel = queued
+    ? `effort ${queued}`
+    : pending !== undefined
       ? pending.pin !== snapshot.controls.pin
         ? `pin ${pending.pin}`
         : 'settings changed'

@@ -9,7 +9,9 @@ import type {
   ExtensionAPI,
   ExtensionCommandContext,
   ExtensionContext,
+  Theme,
 } from '@earendil-works/pi-coding-agent';
+import type { TUI } from '@earendil-works/pi-tui';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as commands from './commands';
 import routerExtension from './index';
@@ -27,6 +29,7 @@ import { classifierResponse } from './test/provider-harness';
 import { tempDirectory } from './test/temp-directory';
 import type { RawRouterConfig, RouterUIAdapters } from './types';
 import * as ui from './ui';
+import type { RouterUIInspector } from './ui/inspector';
 
 const stateMocks = vi.hoisted(() => ({
   advisors: {} as Pick<RawRouterConfig, 'advisor'>,
@@ -594,6 +597,118 @@ describe('index.ts (orchestrator)', () => {
     expect((await s.send()).stopReason).toBe('aborted');
     expect(s.generate).not.toHaveBeenCalled();
     expect(s.state.queuedEffort).toBe('down');
+  });
+
+  it('drives the provider from inspector keys without persisting transient controls or reporting private IDs', async () => {
+    const s = await replayFixture();
+    await s.run('log on');
+    const screen = async (exercise: (panel: RouterUIInspector) => void) => {
+      const before = mockPi.appendEntry.mock.calls.length;
+      const custom = vi.fn(
+        (
+          factory: (
+            tui: TUI,
+            theme: Theme,
+            bindings: { matches: () => boolean },
+            done: () => void,
+          ) => RouterUIInspector,
+        ) => {
+          const done = vi.fn();
+          const panel = factory(
+            {
+              terminal: { rows: 90, columns: process.stdout.columns ?? 80 },
+              requestRender: vi.fn(),
+            } as unknown as TUI,
+            {
+              ...s.ctx.ui.theme,
+              bg: (_color: string, text: string) => text,
+            } as unknown as Theme,
+            { matches: () => false },
+            done,
+          );
+          exercise(panel);
+          panel.handleInput('\x1b');
+          expect(done).toHaveBeenCalledWith('close');
+          return 'close';
+        },
+      );
+      Object.assign(s.ctx.ui, { custom });
+      await s.run('');
+      expect(custom).toHaveBeenCalledOnce();
+      expect(mockPi.appendEntry.mock.calls).toHaveLength(before);
+    };
+    const text = (panel: RouterUIInspector) => panel.render(110).join('\n');
+    const activate = (panel: RouterUIInspector, tabs: number, name: string) => {
+      for (let n = 0; n < tabs; n++) panel.handleInput('\t');
+      expect(text(panel)).toContain(`›${name}`);
+      panel.handleInput('\r');
+    };
+    await screen((panel) => {
+      activate(panel, 3, 'Effort up');
+      expect(text(panel)).toContain('one-shot effort: up');
+      activate(panel, 1, 'Effort down');
+      expect(s.state.queuedEffort).toBe('down');
+      activate(panel, 1, 'Cancel effort');
+      expect(s.state.queuedEffort).toBeUndefined();
+      panel.handleInput('5');
+      activate(panel, 5, 'Engine: shadow');
+      expect(text(panel)).toContain('Engine: shadow (session)');
+      panel.handleInput('1');
+      activate(panel, 3, 'Effort up');
+    });
+    expect(s.generate).not.toHaveBeenCalled();
+    await s.send();
+    expect(s.generate.mock.calls[0]?.[2]?.reasoning).toBe('high');
+    expect(s.state.lastDecision?.engine?.result.engine).toBe('shadow');
+    await screen((panel) => {
+      expect(text(panel)).toContain('one-shot effort: none');
+      activate(panel, 2, 'Candidates');
+      expect(text(panel)).toContain('Shadow after gates');
+      expect(text(panel)).not.toMatch(/PRIVATE|primaryId|servedId/);
+      panel.handleInput('\x1b');
+      panel.handleInput('5');
+      activate(panel, 8, 'Reset learning');
+      expect(s.state.replaySize).toBe(1);
+      panel.handleInput('\x1b');
+      expect(s.state.replaySize).toBe(1);
+      activate(panel, 8, 'Reset learning');
+      activate(panel, 0, 'Confirm reset');
+      expect(s.state.replaySize).toBe(0);
+      panel.handleInput('5');
+      activate(panel, 6, 'Engine: auto');
+      expect(s.state.engineOverride).toBe('auto');
+      activate(panel, 1, 'Inherit engine');
+      expect(s.state.engineOverride).toBeUndefined();
+      expect(s.state.debugHistory).toHaveLength(1);
+    });
+    for (const responseModel of ['gpt-4o', 'PRIVATE invalid model']) {
+      s.generate.mockReturnValueOnce(
+        events({
+          type: 'done',
+          reason: 'stop',
+          message: message({
+            provider: 'openai',
+            model: 'gpt-4o-mini',
+            responseModel,
+          }),
+        }),
+      );
+      await s.send();
+      await screen((panel) => {
+        const now = text(panel);
+        expect(now).toContain(
+          'openai/gpt-4o-mini · delegated · effort unknown',
+        );
+        expect(now).toContain(
+          `Model mismatch · reported ${responseModel === 'gpt-4o' ? 'openai/gpt-4o' : 'ID unavailable'}`,
+        );
+        expect(now).toContain('no cache learning');
+        expect(now).not.toContain('PRIVATE');
+        panel.handleInput('4');
+        expect(text(panel)).toContain('mismatches');
+      });
+    }
+    expect(s.generate).toHaveBeenCalledTimes(3);
   });
 
   it('binds the same actions to the inspector and rejects all stale actions on a branch change', async () => {

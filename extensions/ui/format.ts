@@ -61,6 +61,10 @@ export const usd = (value: number | undefined): string => {
 export const usdFine = (value: number | undefined): string =>
   isMoney(value) ? `$${value.toFixed(4)}` : 'unknown';
 
+/** Switch minus stay; a negative delta is a cheaper catalog scenario. */
+export const deltaUsd = (value: number): string =>
+  `${value < 0 ? '−' : value > 0 ? '+' : ''}${usdFine(Math.abs(value))}`;
+
 /** `−$1.86 (−60%)`; a rise past double reads as a ratio, `+$2.48 (×5.0)`. */
 export const signedUsd = (diff: number, base: number): string => {
   const sign = diff < 0 ? '−' : '+';

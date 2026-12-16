@@ -1,3 +1,5 @@
+import type { SwitchEstimate } from '../economics/horizon';
+import { activityPool, autoRestriction } from '../engine/candidates';
 import {
   type CapabilityRating,
   capabilityCoverage,
@@ -6,10 +8,20 @@ import { aggregateDecisions, type DecisionStats } from '../observability/stats';
 import { describeHold } from '../provider-failover';
 import type {
   RouterRuntimeView,
+  RouterSwitchPolicy,
+  RouterUIDiagnostic,
   RouterUIRuntimeState,
   RoutingDecision,
 } from '../types';
-import { clock, count, latency, percent, tierMeter, usdFine } from './format';
+import {
+  clock,
+  count,
+  deltaUsd,
+  latency,
+  percent,
+  tierMeter,
+  usdFine,
+} from './format';
 
 /** Detached, display-only snapshot. The engine is local to the last request, not restored history. */
 export const runtimeView = (
@@ -55,9 +67,13 @@ export const runtimeView = (
 export const engineLine = (view: RouterRuntimeView) =>
   `Engine: ${view.engine} (${view.engineSource})`;
 
-const total = ({ usd, known, unknown }: DecisionStats['cache']['loss']) =>
+export const costTotal = ({
+  usd,
+  known,
+  unknown,
+}: DecisionStats['cache']['loss']) =>
   `${usdFine(usd)} (${known} known, ${unknown} unknown)`;
-const ratingLine = (rating: CapabilityRating | undefined) => {
+export const ratingLine = (rating: CapabilityRating | undefined) => {
   if (!rating) return 'unrated';
   const label = `${rating.score}/3 · ${rating.origin} · ${rating.matched}`;
   return rating.origin === 'declaration'
@@ -65,8 +81,38 @@ const ratingLine = (rating: CapabilityRating | undefined) => {
     : `${label} · ${rating.source} ${rating.date} · ${percent(rating.confidence)} confidence`;
 };
 
+export const switchComparison = (
+  comparison: SwitchEstimate,
+  rule: RouterSwitchPolicy['returnRule'],
+) => {
+  const {
+    firstDeltaUsd,
+    laterDeltaUsd,
+    horizonDeltaUsd,
+    paybackRequests,
+    returnPenaltyUsd,
+  } = comparison;
+  const lines = [
+    `Switch vs stay · catalog Δ first ${deltaUsd(firstDeltaUsd)} · later ${deltaUsd(laterDeltaUsd)} · horizon ${deltaUsd(horizonDeltaUsd)}`,
+    `Payback: ${paybackRequests === undefined ? 'no finite payback' : count(paybackRequests, 'additional request')} · write premium vs reads ${usdFine(comparison.move.writePremiumUsd)}`,
+  ];
+  if (returnPenaltyUsd !== undefined)
+    lines.push(
+      `Return risk (${rule ?? 'shadow'}): ${usdFine(returnPenaltyUsd)}`,
+    );
+  return lines.join(' · ');
+};
+
+export const cacheLines = (cache: DecisionStats['cache']): string[] => [
+  `Retained branch: ${count(cache.samples, 'sample')} · ${cache.readTokens}/${cache.promptTokens} prompt tokens read (${cache.readShare === undefined ? 'unknown' : percent(cache.readShare)}) · ${cache.writeTokens} written`,
+  `Estimated loss ${costTotal(cache.loss)} · write premium vs reads ${costTotal(cache.writePremium)} (may overlap)`,
+  ...cache.byCause.map(
+    (row) => `${row.cause}: ${row.tokens} tokens · ${costTotal(row)}`,
+  ),
+];
+
 export const diagnosticLines = (
-  topic: 'decisions' | 'candidates' | 'cache' | 'holds' | 'evidence',
+  topic: RouterUIDiagnostic | 'holds',
   view: RouterRuntimeView,
   history: readonly RoutingDecision[],
 ): string[] => {
@@ -92,7 +138,7 @@ export const diagnosticLines = (
             ? `${observation.engine} · ${observation.bypass ?? observation.reason} · selected ${observation.selectedTier}`
             : decision.reasonCode,
           proposal && `proposed ${proposal.model} · ${proposal.thinking}`,
-          `${decision.generation ? 'delegated' : 'route'} ${decision.targetLabel} · ${decision.thinking}`,
+          `${decision.generation ? 'delegated' : 'route'} ${decision.targetLabel} · ${decision.generation?.modelMismatch ? 'effort unknown' : decision.thinking}`,
           decision.isGenerationFailed && 'failed',
           decision.generation?.modelMismatch && 'model mismatch',
           observation?.shadowReason &&
@@ -105,17 +151,7 @@ export const diagnosticLines = (
         ? []
         : ['No retained decisions. Use /router log on to collect.']),
     ];
-  const { cache } = stats;
-  const lines =
-    topic === 'cache'
-      ? [
-          `Retained branch: ${count(cache.samples, 'sample')} · ${cache.readTokens}/${cache.promptTokens} prompt tokens read (${cache.readShare === undefined ? 'unknown' : percent(cache.readShare)}) · ${cache.writeTokens} written`,
-          `Estimated loss ${total(cache.loss)} · write premium vs reads ${total(cache.writePremium)} (may overlap)`,
-          ...cache.byCause.map(
-            (row) => `${row.cause}: ${row.tokens} tokens · ${total(row)}`,
-          ),
-        ]
-      : [];
+  const lines = topic === 'cache' ? cacheLines(stats.cache) : [];
   if (!engine)
     return [...lines, 'No current request snapshot for this profile.'];
   const { input, result, routes } = engine;
@@ -130,7 +166,7 @@ export const diagnosticLines = (
   }
   if (topic === 'candidates') {
     lines.push(
-      `Matrix cells · ${input.policy?.horizonRequests ?? 'unknown'}-request catalog upper bounds, not bills`,
+      `Matrix cells · demand ${result.demand ?? 'unknown'}/3 · ${input.policy?.horizonRequests ?? 'unknown'}-request catalog upper bounds, not bills`,
     );
     if (result.shadow)
       lines.push(`Shadow after gates: ${result.shadow.reason}`);
@@ -145,7 +181,29 @@ export const diagnosticLines = (
   const ordered = routes.toSorted(
     (a, b) => Number(highlighted.has(b.id)) - Number(highlighted.has(a.id)),
   );
-  for (const { id, pair, rating, cache: estimate } of ordered) {
+  const restrictions = new Map(
+    input.candidates.map((candidate) => [
+      candidate,
+      autoRestriction(
+        candidate,
+        input.mode,
+        input.bypass === 'recovery',
+        input.coldCreditCapUsd,
+      ),
+    ]),
+  );
+  const pool = activityPool(
+    input.candidates.filter((c) => !restrictions.get(c)),
+    input.advice?.activity,
+  );
+  for (const {
+    id,
+    pair,
+    rating,
+    cache: estimate,
+    price,
+    comparison,
+  } of ordered) {
     const candidate = input.candidates.find((entry) => entry.id === id);
     const label = `${tierMeter(pair.tier)} ${pair.tier}/${candidate?.cell ?? 'generic'} · ${pair.model} · ${pair.thinking}`;
     if (topic === 'evidence') lines.push(`${label} · ${ratingLine(rating)}`);
@@ -162,10 +220,22 @@ export const diagnosticLines = (
           candidate?.billing ?? 'unknown',
           usdFine(candidate?.horizonUpperUsd),
           id === input.tableId && 'table',
+          id === input.incumbentId && 'incumbent',
           id === result.proposedId && 'proposed',
           id === result.servedId && 'selected',
           id === result.shadow?.proposedId && 'shadow proposed',
           id === result.shadow?.servedId && 'shadow selected',
+          ratingLine(rating),
+          `cache ${price?.mode ?? 'unknown'} · ${estimate?.condition ?? 'unknown'}`,
+          candidate && restrictions.get(candidate),
+          input.advice &&
+            candidate &&
+            !restrictions.get(candidate) &&
+            !pool.includes(candidate) &&
+            'outside Auto activity',
+          comparison &&
+            id !== input.incumbentId &&
+            switchComparison(comparison, input.policy?.returnRule),
         ]
           .filter(Boolean)
           .join(' · '),

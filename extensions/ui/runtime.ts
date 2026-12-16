@@ -43,7 +43,7 @@ import {
   ROUTER_UI_POLICY_CONTROLS,
 } from '../types';
 import { validateRouterUIControls } from './controls';
-import { runtimeView } from './diagnostics';
+import { diagnosticLines, runtimeView } from './diagnostics';
 import { routePreferences } from './preview';
 
 const thinkingFields = {
@@ -102,6 +102,8 @@ const routeOf = (decision: RoutingDecision): RouterUIRoute => ({
   tier: decision.tier,
   provider: decision.targetProvider,
   model: decision.targetModelId,
+  modelMismatch: decision.generation?.modelMismatch,
+  reportedModel: decision.generation?.reportedModel,
   thinking: decision.thinking,
 });
 const recommendationOf = (
@@ -121,6 +123,7 @@ const historyOf = (decision: RoutingDecision): RouterUIHistoryEntry => {
   const metrics = decision.classification;
   return {
     reason: decision.reasonCode,
+    failed: decision.isGenerationFailed,
     reviewOnly: decision.reviewOnly,
     actual:
       !decision.reviewOnly && decision.generation
@@ -167,6 +170,26 @@ const historyOf = (decision: RoutingDecision): RouterUIHistoryEntry => {
     cacheReadTokens: decision.generation?.cacheReadTokens,
     cacheWriteTokens: decision.generation?.cacheWriteTokens,
   };
+};
+const profileHistory = (
+  decisions: readonly RoutingDecision[],
+  profile: string,
+): RouterUIHistoryEntry[] => {
+  const history: RouterUIHistoryEntry[] = [];
+  let afterGap = false;
+  for (const decision of decisions) {
+    if (decision.profile !== profile) {
+      if (!decision.reviewOnly) afterGap = true;
+      continue;
+    }
+    const entry = historyOf(decision);
+    if (!entry.reviewOnly) {
+      if (afterGap) entry.afterGap = true;
+      afterGap = false;
+    }
+    history.push(entry);
+  }
+  return history;
 };
 const lifecycleOf = (
   decision: RoutingDecision,
@@ -300,7 +323,9 @@ export const createRouterUIRuntime = (
           ? 'session'
           : patch[key] !== undefined
             ? 'mode'
-            : 'config',
+            : config.profiles[profile]?.switchPolicy?.[key] !== undefined
+              ? 'profile'
+              : 'config',
       ]),
     ) as Record<RouterUIPolicyControl, RouterUIPolicySource>;
   };
@@ -651,9 +676,7 @@ export const createRouterUIRuntime = (
     if (historySource !== state.debugHistory || historyProfile !== profile) {
       historySource = state.debugHistory;
       historyProfile = profile;
-      history = state.debugHistory
-        .filter((entry) => entry.profile === profile)
-        .map(historyOf);
+      history = profileHistory(state.debugHistory, profile);
     }
     const registry = state.currentModelRegistry;
     const eligible =
@@ -745,6 +768,7 @@ export const createRouterUIRuntime = (
       value: RouterUIControls,
     ) =>
       routePreferences({
+        config,
         profile: candidate,
         find: registry
           ? (provider, id) => registry.find(provider, id)
@@ -896,12 +920,19 @@ export const createRouterUIRuntime = (
         Object.hasOwn(state.pinnedTierByProfile, profile),
         state.thinkingByProfile[profile],
       ),
+      policy: effectivePolicy(config, modeOf(profile).mode, configured),
+      coldCreditCapUsd: configured?.coldCreditCapUsd,
       policySources: policySources(profile),
       controls: controls(profile),
       pendingControls: pendingValue(profile),
       pendingRoutes: routeCells.some((cell) => cell.pending !== undefined),
       eligible,
       activityRouting,
+      genericRoutes: ROUTER_TIERS.map((tier) => ({
+        tier,
+        configured: genericRouteState(profile, tier),
+        preferred: preferred(undefined, tier),
+      })),
       activityCells,
       activityPreset:
         configured?.activityPreset === 'off'
@@ -910,6 +941,7 @@ export const createRouterUIRuntime = (
       routeCells,
       privacy: {
         advisorEnabled: config.advisor?.enabled === true,
+        context: config.advisor?.context && { ...config.advisor.context },
         approvedModels: configured?.advisor?.models ?? [],
         auth: 'unknown',
       },
@@ -927,6 +959,8 @@ export const createRouterUIRuntime = (
       : routeState(profile, activity, tier);
   };
   const adapters: RouterUIAdapters = {
+    diagnostics: (topic) =>
+      diagnosticLines(topic, runtimeView(state), state.debugHistory),
     getSnapshot,
     get signal() {
       return controller.signal;

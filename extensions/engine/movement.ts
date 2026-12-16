@@ -39,11 +39,11 @@ interface Movement {
   ballot?: Ballot;
 }
 
-const defaults = {
+export const movementDefaults = {
   cost: { up: 2, down: 1, mass: 0.65, dwell: 4 },
   balanced: { up: 2, down: 2, mass: 0.9, dwell: 8 },
   quality: { up: 1, down: 3, mass: 0.95, dwell: 16 },
-};
+} as const;
 
 const decisiveUpgrade = (
   incumbent: EngineCandidate,
@@ -75,7 +75,7 @@ export const gateMovement = (
     validScore(target.score) && validScore(incumbent.score)
       ? target.score - incumbent.score
       : tierDemand(target.tier) - tierDemand(incumbent.tier);
-  const settings = defaults[mode];
+  const settings = movementDefaults[mode];
   const dwellMet =
     dwellRequests >= (policy?.minDwellRequests ?? settings.dwell);
   const delta = target.horizonDeltaUsd;
