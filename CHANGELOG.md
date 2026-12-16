@@ -12,11 +12,11 @@ Compare routing policies without an extra model call. Table remains the default.
 - Configure cache behavior per model. Inspect estimated rebuild cost, payback and the cost of returning to a model. These estimates are not bills or guaranteed savings.
 - Review classifier reliability, route reversals and cache writes. With debug logging enabled, export a bounded decision trace for offline comparison. Trace metadata can be sensitive.
 - Mask common credential patterns in classifier text and pause advice after repeated transient failures. Masking cannot remove all private information.
-- Distinguish provider-reported model mismatches from router fallbacks. Protect models that require their own history and refresh the status strip after tree navigation.
+- Distinguish provider-reported model mismatches from router fallbacks. Protect models that require their own history and restore branch controls and costs on tree navigation.
 
 ### Upgrade
 
-Update the extension and restart Pi or run `/reload`. No configuration migration is required. Before enabling Auto, review the [setup and rollback guide](docs/user-guide.md#try-shadow-then-auto). A profile named `auto` does not activate the engine. Switching providers can send conversation history to another service. Classifier approval is still explicit.
+Update the extension and restart Pi or run `/reload`. No configuration migration is required. Before enabling Auto, review the [setup and rollback guide](docs/user-guide.md#try-shadow-then-auto). A profile named `auto` does not activate the engine. Use direct model references when [physical restrictions exclude virtual targets](docs/user-guide.md#nested-virtual-models). Switching providers can send conversation history to another service. Classifier approval is still explicit.
 
 [Full changelog](https://github.com/alexei-led/pi-model-router/compare/v0.25.0...v0.26.0)
 

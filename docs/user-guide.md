@@ -180,6 +180,22 @@ does not create a new model identity. Start a fresh session to cross this bounda
 restriction or a substitute for classifier consent. Google thought-signature
 continuations still require a compatible model.
 
+### Nested virtual models
+
+Pi resolves a `pi-virtual` target after the router hands off the request.
+The router cannot check that physical destination in advance. Use direct model
+references when enforcing restrictions:
+
+- If **any** model in the user configuration has `requiresOwnHistory: true`,
+  every engine excludes virtual targets, including fallbacks.
+- Auto also excludes virtual targets if any model is excluded in the active
+  mode, if a recovery-only rule applies outside recovery, or if the profile
+  has a cold credits cap and any model declares credits. Shadow applies these
+  Auto checks only to its hypothetical choice.
+
+Unrestricted virtual targets can still run. A reported model ID is not proof
+of the physical backend or its billing.
+
 ## Adjust one turn with a prompt keyword
 
 Use one of these as the first word of a prompt or steering message:
@@ -719,6 +735,11 @@ includes output. The scenario repeats a fixed-size request for
 volume, or zero without one. Relative output scaling requires ratings from the
 same evidence origin, source and date with both scales present. A first-turn
 estimate can therefore miss substantial output cost.
+
+Ranking uses the upper cost estimate. To establish payback, the switch must
+beat even the cheaper stay scenario. For example, suppose staying costs
+$0.150–$1.350 and switching costs $0.195. The conservative difference is
++$0.045, not a saving of $1.155. Missing tariffs cannot establish payback.
 
 - **First**, **later** and **horizon** deltas are switch minus stay. Negative
   is cheaper in that scenario. For a positive first delta and negative later
