@@ -139,6 +139,7 @@ const prepareStreamRequest = async (
   onTurnIdentified: (turn: string, config: RouterConfig) => void,
 ): Promise<PreparedStreamRequest> => {
   const { model, context, options, state, cache } = input;
+  const { takeQueuedEffort } = state;
   const registry = await waitForRegistry(
     state,
     state.registryTimeoutMs,
@@ -179,7 +180,7 @@ const prepareStreamRequest = async (
   };
   const branch = branchIds(entries);
   const owner = extensionContext?.sessionManager.getSessionId?.();
-  const { engineRevision, takeQueuedEffort } = state;
+  const { engineRevision } = state;
   const controls = JSON.stringify([
     pinnedTier,
     thinkingOverrides,
