@@ -536,6 +536,13 @@ const failureOutcome = (
   ...(partialMessage ? { partialMessage } : {}),
 });
 
+const supersededOutcome = () =>
+  failureOutcome(
+    new DOMException('Router request superseded', 'AbortError'),
+    false,
+    true,
+  );
+
 const exhaustedError = (blocked: ReadonlySet<string>, lastError: unknown) => {
   if (blocked.size)
     return new Error(
@@ -664,12 +671,7 @@ export const runGenerationAttempts = async (
           },
         });
         input.options?.signal?.throwIfAborted();
-        if (!request.current())
-          return failureOutcome(
-            new DOMException('Router request superseded', 'AbortError'),
-            false,
-            true,
-          );
+        if (!request.current()) return supersededOutcome();
         // Synchronous host observers above may have invalidated the live target.
         const live = input.registry.find(provider, modelId);
         if (
@@ -739,6 +741,7 @@ export const runGenerationAttempts = async (
     }
 
     if (!success) {
+      if (!request.current()) return supersededOutcome();
       const error = exhaustedError(blocked, lastError);
       // Only Pi can initiate a new request. Output and aborts stop above.
       if (
@@ -747,7 +750,6 @@ export const runGenerationAttempts = async (
         !generationAborted &&
         request.onControlFailure &&
         decision.promptControl &&
-        request.current() &&
         request.canRecordCompletion()
       )
         request.onControlFailure(decision.promptControl, error.message);
