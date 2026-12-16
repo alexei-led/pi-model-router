@@ -1,8 +1,9 @@
-import type {
-  AssistantMessage,
-  Context,
-  Message,
-  UserMessage,
+import {
+  type AssistantMessage,
+  type Context,
+  isRetryableAssistantError,
+  type Message,
+  type UserMessage,
 } from '@earendil-works/pi-ai';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { DEFAULT_CLASSIFIER_CONTEXT } from './constants';
@@ -58,17 +59,55 @@ export const userMessageKey = (
     typeof content === 'string' ? [{ type: 'text', text: content }] : content,
   ]);
 
+export interface OmittedAttempt {
+  id: string;
+  message: AssistantMessage;
+  count: number;
+}
+
 /** Match the native suffix in order, never search history for a displaced prompt.
  * Pi persists custom entries with a new timestamp, but preserves the user's. */
 export const promptControlUser = (
   context: Context,
   branch: readonly SessionEntry[],
   notificationIndices: readonly number[] = [],
-): { user: UserMessage; entryId?: string } | undefined => {
+):
+  | {
+      user: UserMessage;
+      entryId?: string;
+      tailId?: string;
+      omitted?: OmittedAttempt;
+    }
+  | undefined => {
   let index = context.messages.length - 1;
+  const edits = new Map<string, boolean>();
+  let omitted: OmittedAttempt | undefined;
+  let tailId: string | undefined;
   for (let i = branch.length - 1; i >= 0; i--) {
     const entry = branch[i];
+    if (entry?.type === 'context_edit') {
+      // Pi projects only the latest edit per target. Walk just the native suffix.
+      if (!edits.has(entry.targetId))
+        edits.set(entry.targetId, entry.replacement === null);
+      continue;
+    }
     if (entry?.type !== 'message' && entry?.type !== 'custom_message') continue;
+    if (edits.has(entry.id)) {
+      if (
+        !edits.get(entry.id) ||
+        index !== context.messages.length - 1 ||
+        entry.type !== 'message' ||
+        entry.message?.role !== 'assistant' ||
+        entry.message.provider !== 'router' ||
+        entry.message.content.length ||
+        !isRetryableAssistantError(entry.message)
+      )
+        return;
+      omitted ??= { id: entry.id, message: entry.message, count: 0 };
+      omitted.count++;
+      continue;
+    }
+    tailId ??= entry.id;
     const user = context.messages[index];
     if (user?.role !== 'user') return;
     if (entry.type === 'custom_message') {
@@ -86,8 +125,9 @@ export const promptControlUser = (
         userMessageKey(entry.message.timestamp, entry.message.content)
     )
       return;
-    return { user, entryId: entry.id };
+    return { user, entryId: entry.id, tailId, ...(omitted ? { omitted } : {}) };
   }
+  if (omitted) return;
   // SDKs without native message records can authorize only the raw tail.
   const tail = context.messages.at(-1);
   return index === context.messages.length - 1 &&

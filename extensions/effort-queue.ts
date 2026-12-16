@@ -43,36 +43,43 @@ export const createEffortQueue = () => {
       };
       return true;
     },
-    take: (
-      user: UserMessage,
-      profile: string,
-      session: Session,
-    ): EffortClaim => {
-      if (!pending) return;
-      const entries = session.getBranch();
-      const ids = entries.map((entry) => entry.id);
-      if (
-        pending.profile !== profile ||
-        pending.owner !== session.getSessionId?.() ||
-        !ids.every(Boolean) ||
-        opaqueId(ids.slice(0, pending.length)) !== pending.ancestry
-      ) {
+    // Advice may outlive the command. Keep its original user boundary, but
+    // consume only if this exact step is still pending.
+    bind: () => {
+      const queued = pending;
+      if (!queued) return;
+      return (
+        user: UserMessage,
+        profile: string,
+        session: Session,
+      ): EffortClaim => {
+        const entries = session.getBranch();
+        const ids = entries.map((entry) => entry.id);
+        if (
+          queued.profile !== profile ||
+          queued.owner !== session.getSessionId?.() ||
+          !ids.every(Boolean) ||
+          opaqueId(ids.slice(0, queued.length)) !== queued.ancestry
+        ) {
+          if (pending === queued) clear();
+          return;
+        }
+        const index = entries.findLastIndex(
+          (entry) => entry.type === 'message',
+        );
+        const latest = entries[index];
+        if (
+          latest?.type !== 'message' ||
+          latest.message?.role !== 'user' ||
+          userMessageKey(latest.message.timestamp, latest.message.content) !==
+            userMessageKey(user.timestamp, user.content)
+        )
+          return;
+        if (index < queued.length) return 'pre-queue';
+        if (pending !== queued) return;
         clear();
-        return;
-      }
-      const index = entries.findLastIndex((entry) => entry.type === 'message');
-      const latest = entries[index];
-      if (
-        latest?.type !== 'message' ||
-        latest.message?.role !== 'user' ||
-        userMessageKey(latest.message.timestamp, latest.message.content) !==
-          userMessageKey(user.timestamp, user.content)
-      )
-        return;
-      if (index < pending.length) return 'pre-queue';
-      const { direction } = pending;
-      clear();
-      return direction;
+        return queued.direction;
+      };
     },
   };
 };

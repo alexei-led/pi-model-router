@@ -883,6 +883,71 @@ describe('index.ts (orchestrator)', () => {
     expect(s.state.queuedEffort).toBeUndefined();
   });
 
+  it.each([
+    ['up', 'lessthink work', 'low', 'high'],
+    ['down', 'morethink work', 'high', 'low'],
+    ['down', 'plain work', 'medium', 'low'],
+  ])(
+    'reserves a replacement effort %s during advice for the next prompt after %s',
+    async (direction, prompt, current, next) => {
+      stateMocks.advisors = {
+        advisor: { enabled: true, model: 'typesafe/jev-latest' },
+      };
+      const s = await replayFixture();
+      await s.run('effort up');
+      s.ctx.modelRegistry.classify = async (target, context) => {
+        if (!s.generate.mock.calls.length) await s.run(`effort ${direction}`);
+        return classifierResponse(target, context, 'medium');
+      };
+      const messages = [s.append(prompt), s.append('nothink custom', 'extra')];
+      expect((await s.dispatch(messages)).stopReason).toBe('stop');
+      expect(s.generate.mock.calls.at(-1)?.[2]?.reasoning).toBe(current);
+      expect(s.state.lastDecision?.promptControl?.source).toBeUndefined();
+      expect(s.state.queuedEffort).toBe(direction);
+      await s.dispatch(messages);
+      expect(s.state.lastDecision?.promptControl).toBeUndefined();
+      expect(s.state.queuedEffort).toBe(direction);
+      await s.dispatch([...messages, s.append('next')]);
+      expect(s.generate.mock.calls.at(-1)?.[2]?.reasoning).toBe(next);
+      expect(s.state.lastDecision?.promptControl?.source).toBe('queue');
+      expect(s.state.queuedEffort).toBeUndefined();
+    },
+  );
+
+  it.each(['cancel', 'down'])(
+    'retains the pre-queue boundary across effort %s during advice',
+    async (action) => {
+      stateMocks.advisors = {
+        advisor: { enabled: true, model: 'typesafe/jev-latest' },
+      };
+      const s = await replayFixture();
+      const old = s.append('lessthink old');
+      await s.run('effort up');
+      s.ctx.modelRegistry.classify = async (target, context) => {
+        await s.run(`effort ${action}`);
+        return classifierResponse(target, context, 'medium');
+      };
+      await s.dispatch([old, s.append('notice', 'subagent-notify')]);
+      expect(s.state.lastDecision?.promptControl).toBeUndefined();
+      expect(s.state.queuedEffort).toBe(
+        action === 'cancel' ? undefined : action,
+      );
+    },
+  );
+
+  it('captures the queue boundary before waiting for the registry', async () => {
+    const s = await replayFixture();
+    await s.run('effort up');
+    const running = s.send('lessthink now');
+    expect(s.controls.setEffort('down')).toBe(true);
+    expect((await running).stopReason).toBe('stop');
+    expect(s.state.lastDecision?.promptControl).toEqual({
+      keyword: 'lessthink',
+      outcome: 'applied',
+    });
+    expect(s.state.queuedEffort).toBe('down');
+  });
+
   it('keeps a fresh displaced keyword when its pending step is cancelled during advice', async () => {
     stateMocks.advisors = {
       advisor: { enabled: true, model: 'typesafe/jev-latest' },

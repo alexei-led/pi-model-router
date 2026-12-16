@@ -37,6 +37,7 @@ import { bindEngine, type SelectedRoute } from './provider-engine';
 import type { ProviderHolds } from './provider-failover';
 import { opaqueId } from './provider-learning';
 import {
+  type ControlClaim,
   createClassifierFlightKey,
   type GoalScope,
   type ProviderTurnCache,
@@ -88,6 +89,7 @@ export interface RouterRequestIdentity {
 export type RequestScope = 'policy' | 'completion';
 
 export interface PreparedRouterRequest {
+  onControlFailure?: ControlClaim['onControlFailure'] | undefined;
   quotaHeld: boolean;
   admitAttempt: (pair: RoutePair, model: Model<Api>) => boolean;
   current: () => boolean;
@@ -600,6 +602,20 @@ const scheduleBackgroundReview = (
   );
 };
 
+const initialControl = (
+  input: RequestRouteInput,
+  user: UserMessage,
+): Omit<PromptControl, 'outcome'> | undefined => {
+  const direction = input.takeQueuedEffort?.(user);
+  if (direction === 'pre-queue') return;
+  const explicit = promptKeyword(extractTextFromContent(user.content));
+  if (!explicit && !direction) return;
+  return {
+    keyword: explicit ?? (direction === 'up' ? 'morethink' : 'lessthink'),
+    ...(direction ? { source: explicit ? 'keyword-over-queue' : 'queue' } : {}),
+  };
+};
+
 /** Claim only after cancellable advice. A filtered notification never opens a user turn. */
 const applyUserControl = (
   input: RequestRouteInput,
@@ -608,7 +624,7 @@ const applyUserControl = (
   budget: boolean,
   imageAttached: boolean,
   recovery: boolean,
-): SelectedRoute => {
+): SelectedRoute & Pick<PreparedRouterRequest, 'onControlFailure'> => {
   const { turn, owner, branch } = input.identity;
   if (
     !turn ||
@@ -622,31 +638,38 @@ const applyUserControl = (
     ? input.getControlUser()
     : promptControlUser(input.context, [], input.notificationIndices);
   if (!control) return selected;
-  const { user, entryId } = control;
+  const { user, entryId, omitted } = control;
+  if (entryId && !branch.includes(entryId)) return selected;
   if (
-    entryId &&
-    (!branch.includes(entryId) ||
-      (owner && !input.cache.claimControlUser(owner, entryId)))
+    omitted &&
+    (!owner || !entryId || omitted.message.model !== input.profileName)
   )
     return selected;
-  const direction = input.takeQueuedEffort?.(user);
-  if (direction === 'pre-queue') return selected;
-  const explicit = promptKeyword(extractTextFromContent(user.content));
-  if (!explicit && !direction) return selected;
-  const keyword = explicit ?? (direction === 'up' ? 'morethink' : 'lessthink');
-  const promptControl = (outcome: PromptControl['outcome']): PromptControl => ({
-    keyword,
-    outcome,
-    ...(direction ? { source: explicit ? 'keyword-over-queue' : 'queue' } : {}),
-  });
+  const claim =
+    owner && entryId
+      ? input.cache.claimControlUser({
+          owner,
+          entryId,
+          tailId: control.tailId ?? entryId,
+          branch,
+          config: input.config,
+          profile: input.profile,
+          omitted,
+        })
+      : undefined;
+  if (claim === false) return selected;
+  const intent = claim?.retry ?? initialControl(input, user);
+  if (!intent) return selected;
+  const { keyword } = intent;
   const retain = (outcome: PromptControl['outcome']) => ({
     ...selected,
-    decision: { ...selected.decision, promptControl: promptControl(outcome) },
+    onControlFailure: claim?.onControlFailure,
+    decision: { ...selected.decision, promptControl: { ...intent, outcome } },
   });
   if (input.pinnedTier) return retain('pinned');
   if (budget) return retain('budget');
   if (
-    (!explicit && recovery) ||
+    (intent.source === 'queue' && recovery) ||
     selected.plan.mode?.recovery ||
     input.getCurrentConfig() !== input.config ||
     input.getCurrentMode().mode !== input.mode.mode
@@ -676,6 +699,7 @@ const applyUserControl = (
     return retain(effort ? 'no-supported-effort' : 'no-eligible-tier');
   return {
     plan,
+    onControlFailure: claim?.onControlFailure,
     decision: {
       ...selected.decision,
       mode: undefined,
@@ -685,7 +709,7 @@ const applyUserControl = (
       costRecovery: undefined,
       ...decisionForPlan(input, plan, selected.decision.reasonCode),
       activity: activityForPlan(selected.decision, plan),
-      promptControl: promptControl('applied'),
+      promptControl: { ...intent, outcome: 'applied' },
     },
   };
 };
@@ -1521,7 +1545,7 @@ export const prepareRouterRequest = async (
   if (engineFor() !== engine)
     throw new DOMException('Router engine changed', 'AbortError');
   const advised = selected;
-  selected = applyUserControl(
+  const controlled = applyUserControl(
     input,
     selected,
     currentMatrix,
@@ -1529,6 +1553,7 @@ export const prepareRouterRequest = async (
     imageAttached,
     recovering || heldFloor,
   );
+  selected = controlled;
   if (reviewResult?.advice && selected.decision.isClassifier)
     selected = applySwitchPolicy(
       input,
@@ -1611,6 +1636,7 @@ export const prepareRouterRequest = async (
   selected.decision.generation = undefined;
   return {
     ...dispatchPolicy(input, routing, bound, mode, recovery, requestCount),
+    onControlFailure: controlled.onControlFailure,
     quotaHeld,
     notificationIndices: input.notificationIndices,
     profile: input.profile,

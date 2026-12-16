@@ -1,18 +1,48 @@
 import { MAX_TURN_CACHE_ENTRIES } from './constants';
+import type { OmittedAttempt } from './context';
 import { isRouterActivity } from './domain';
 import type { EscalationState } from './escalation';
 import { createClassifierCircuit } from './privacy/classifier-circuit';
-import { createProviderLearning } from './provider-learning';
+import { createProviderLearning, opaqueId } from './provider-learning';
 import type {
   AdvisorConfig,
   ClassifierRequest,
   ClassifierResult,
   ClassifierTextExcerpt,
+  PromptControl,
   RouteCandidate,
   RoutePlan,
   RouterConfig,
+  RouterProfile,
   RoutingDecision,
 } from './types';
+
+interface ControlScope {
+  owner: string;
+  entryId: string;
+  tailId: string;
+  config: RouterConfig;
+  profile: RouterProfile;
+  branch: readonly string[];
+  omitted: OmittedAttempt | undefined;
+}
+
+interface ControlRetry {
+  epoch: number;
+  tailId: string;
+  config: RouterConfig;
+  profile: RouterProfile;
+  length: number;
+  ancestry: string;
+  count: number;
+  errorDigest: string;
+  intent: Omit<PromptControl, 'outcome'>;
+}
+
+export interface ControlClaim {
+  retry: ControlRetry['intent'] | undefined;
+  onControlFailure: (control: PromptControl, error: string) => void;
+}
 
 interface ContinuationRecord {
   plan: RoutePlan;
@@ -113,7 +143,7 @@ export interface ProviderTurnCache {
     config: RouterConfig,
     plans: readonly RoutePlan[],
   ) => { decision: RoutingDecision; plan: RoutePlan } | undefined;
-  claimControlUser: (owner: string, entryId: string) => boolean;
+  claimControlUser: (scope: ControlScope) => ControlClaim | false;
   requestCount: (turn: string) => number;
   takeReview: (
     turn: string,
@@ -232,7 +262,7 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
   const learning = createProviderLearning();
   let classifierOwner: string | undefined;
   const turnRequests = new Map<string, number>();
-  const controlUsers = new Map<string, boolean>();
+  const controlUsers = new Map<string, ControlRetry | null>();
   const reviews = new Map<string, BackgroundReview>();
   let escalation: EscalationState = {};
   let streamEpoch = 0;
@@ -363,11 +393,50 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
       };
     },
     // A trailing custom message can change the turn digest without a new user.
-    claimControlUser: (owner, entryId) => {
+    claimControlUser: ({
+      owner,
+      entryId,
+      tailId,
+      branch,
+      config,
+      profile,
+      omitted,
+    }) => {
       const key = JSON.stringify([owner, entryId]);
-      if (controlUsers.has(key)) return false;
-      rememberBounded(controlUsers, key, true);
-      return true;
+      const previous = controlUsers.get(key);
+      if (omitted) {
+        // Only Pi's next dispatch with one newly omitted failed attempt can
+        // reuse the intent. Never release the native claim for a duplicate.
+        if (
+          !previous ||
+          previous.epoch + 1 !== streamEpoch ||
+          previous.tailId !== tailId ||
+          previous.config !== config ||
+          previous.profile !== profile ||
+          previous.count + 1 !== omitted.count ||
+          previous.errorDigest !== opaqueId(omitted.message.errorMessage) ||
+          branch.indexOf(omitted.id) < previous.length ||
+          opaqueId(branch.slice(0, previous.length)) !== previous.ancestry
+        )
+          return false;
+      } else if (previous !== undefined) return false;
+      rememberBounded(controlUsers, key, null);
+      return {
+        retry: previous?.intent,
+        onControlFailure: ({ keyword, source }, error) => {
+          rememberBounded(controlUsers, key, {
+            epoch: streamEpoch,
+            tailId,
+            config,
+            profile,
+            length: branch.length,
+            ancestry: opaqueId(branch),
+            count: omitted?.count ?? 0,
+            errorDigest: opaqueId(error),
+            intent: { keyword, ...(source ? { source } : {}) },
+          });
+        },
+      };
     },
     requestCount: (turn) => {
       const count = (turnRequests.get(turn) ?? 0) + 1;

@@ -174,10 +174,11 @@ const routerExtension = (pi: ExtensionAPI) => {
       return effortQueue.direction;
     },
     get takeQueuedEffort() {
-      if (!effortQueue.direction) return undefined;
+      const take = effortQueue.bind();
+      if (!take) return undefined;
       return (user: UserMessage, profile: string) =>
         lastExtensionContext &&
-        effortQueue.take(user, profile, lastExtensionContext.sessionManager);
+        take(user, profile, lastExtensionContext.sessionManager);
     },
     get engineRevision() {
       return engineRevision;

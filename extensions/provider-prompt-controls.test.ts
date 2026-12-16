@@ -2,6 +2,7 @@ import type { Api, Context, Message } from '@earendil-works/pi-ai';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { expect, it, vi } from 'vitest';
 import { normalizeConfig } from './config';
+import { createEffortQueue } from './effort-queue';
 import { snapshotDecision } from './state';
 import { consume, events, message, model, required } from './test/fixtures';
 import {
@@ -355,6 +356,227 @@ const nativeFixture = () => {
     (await consume(s.stream({ messages }, signal))).result.stopReason;
   return { ...s, manager, messages, append, custom, dispatch };
 };
+
+const failTransport = async (s: ReturnType<typeof nativeFixture>) => {
+  s.delegate.mockImplementationOnce(() => {
+    throw new Error('fetch failed');
+  });
+  const { result } = await consume(s.stream({ messages: s.messages }));
+  expect(result).toMatchObject({
+    stopReason: 'error',
+    provider: 'router',
+    content: [],
+    errorMessage: 'fetch failed',
+  });
+  return result;
+};
+
+it.each([
+  ['maxthink', 'deep', 'high'],
+  ['highthink', 'deep', 'high'],
+  ['lowthink', 'small', 'low'],
+  ['nothink', 'tiny', undefined],
+  ['morethink', 'primary', 'high'],
+  ['lessthink', 'primary', 'low'],
+])(
+  'keeps %s through consecutive Pi omissions, but not a duplicate after success',
+  async (keyword, target, reasoning) => {
+    const s = nativeFixture();
+    delete required(s.state.currentConfig.profiles.balanced?.medium).fallbacks;
+    s.append({ role: 'user', content: `${keyword} trace this`, timestamp: 1 });
+    for (let i = 0; i < 2; i++) {
+      const failed = await failTransport(s);
+      expect(s.delegate).toHaveBeenCalledTimes(i + 1);
+      const id = s.manager.appendMessage(failed);
+      if (i === 1) s.manager.appendContextEdit(id, { content: 'replaced' });
+      s.manager.appendContextEdit(id, null);
+      expect(s.manager.buildSessionProjection().messages).toEqual(s.messages);
+    }
+    expect(await s.dispatch()).toBe('stop');
+    expect(
+      s.delegate.mock.calls.map(([m, , options]) => [m.id, options?.reasoning]),
+    ).toEqual(Array(3).fill([target, reasoning]));
+    expect(s.state.lastDecision?.promptControl).toEqual({
+      keyword,
+      outcome: 'applied',
+    });
+    expect(await s.dispatch()).toBe('stop');
+    expect(s.state.lastDecision?.promptControl).toBeUndefined();
+  },
+);
+
+it.each([
+  ['work', 'high', 'queue'],
+  ['lessthink work', 'low', 'keyword-over-queue'],
+])(
+  'reuses only the original intent for %s after a failed fallback, leaving a replacement step pending',
+  async (prompt, reasoning, source) => {
+    const s = nativeFixture();
+    const queue = createEffortQueue();
+    const take = vi.fn(
+      (user: Extract<Message, { role: 'user' }>, profile: string) =>
+        queue.bind()?.(user, profile, s.manager),
+    );
+    s.state.takeQueuedEffort = take;
+    queue.queue('up', 'balanced', s.manager);
+    s.append({ role: 'user', content: prompt, timestamp: 1 });
+    s.custom('extension-context', 'nothink custom', 3);
+    const customTimestamp = Date.parse(
+      required(s.manager.getBranch().at(-1)).timestamp,
+    );
+    s.delegate.mockReturnValueOnce(
+      events({
+        type: 'error',
+        reason: 'error',
+        error: message({
+          stopReason: 'error',
+          errorMessage: 'connection error',
+          content: [],
+        }),
+      }),
+    );
+    const failed = await failTransport(s);
+    expect(s.delegate).toHaveBeenCalledTimes(2);
+    const id = s.manager.appendMessage(failed);
+    s.manager.appendContextEdit(id, null);
+    // Pi rebuilds the projection from its persisted custom timestamp on retry.
+    required(s.messages[1]).timestamp = customTimestamp;
+    queue.queue('down', 'balanced', s.manager);
+    expect(await s.dispatch()).toBe('stop');
+    expect(s.delegate.mock.calls.at(-1)?.[2]?.reasoning).toBe(reasoning);
+    expect(s.state.lastDecision?.promptControl?.source).toBe(source);
+    expect(take).toHaveBeenCalledOnce();
+    expect(queue.direction).toBe('down');
+    s.append({ role: 'user', content: 'next', timestamp: 2 });
+    expect(await s.dispatch()).toBe('stop');
+    expect(s.state.lastDecision?.thinking).toBe('low');
+    expect(queue.direction).toBeUndefined();
+  },
+);
+
+it('revalidates a native retry against a new pin', async () => {
+  const s = nativeFixture();
+  s.append({ role: 'user', content: 'maxthink trace', timestamp: 1 });
+  const id = s.manager.appendMessage(await failTransport(s));
+  s.manager.appendContextEdit(id, null);
+  s.state.pinnedTierByProfile.balanced = 'low';
+  expect(await s.dispatch()).toBe('stop');
+  expect(s.state.lastDecision).toMatchObject({
+    tier: 'low',
+    promptControl: { keyword: 'maxthink', outcome: 'pinned' },
+  });
+});
+
+it.each([
+  'no edit',
+  'newer replacement',
+  'different error',
+  'wrong model',
+  'notification',
+  'notification before failure',
+  'unrelated omission',
+  'edited user',
+  'unclaimed',
+  'duplicate',
+  'new profile',
+  'sibling',
+  'tool result',
+])('does not revive a control from an invalid Pi retry: %s', async (change) => {
+  const s = nativeFixture();
+  s.append({ role: 'user', content: 'maxthink trace', timestamp: 1 });
+  const userId = required(s.manager.getBranch().at(-1)).id;
+  if (change === 'sibling') s.manager.appendCustomEntry('original');
+  const failed =
+    change === 'unclaimed'
+      ? message({
+          provider: 'router',
+          model: 'balanced',
+          content: [],
+          stopReason: 'error',
+          errorMessage: 'fetch failed',
+        })
+      : await failTransport(s);
+  if (change === 'sibling') s.manager.branch(userId);
+  if (change === 'duplicate') expect(await s.dispatch()).toBe('stop');
+  if (change === 'wrong model') failed.model = 'foreign';
+  if (change === 'different error') failed.errorMessage = 'socket hang up';
+  if (change === 'notification before failure')
+    s.custom('subagent-notify', 'wake');
+  if (change === 'unrelated omission')
+    s.manager.appendContextEdit(s.manager.appendMessage(failed), null);
+  if (change === 'edited user')
+    s.manager.appendContextEdit(userId, { content: 'new prompt' });
+  const id = s.manager.appendMessage(failed);
+  if (change !== 'no edit') s.manager.appendContextEdit(id, null);
+  if (change === 'newer replacement')
+    s.manager.appendContextEdit(id, { content: 'restored' });
+  if (change === 'notification') s.custom('subagent-notify', 'wake');
+  if (change === 'new profile')
+    s.state.currentConfig.profiles.balanced = structuredClone(
+      required(s.state.currentConfig.profiles.balanced),
+    );
+  if (change === 'tool result')
+    s.manager.appendContextEdit(
+      s.manager.appendMessage(result('invalid')),
+      null,
+    );
+  const take = vi.fn(() => 'up' as const);
+  s.state.takeQueuedEffort = take;
+  expect(await s.dispatch()).toBe('stop');
+  expect(s.state.lastDecision?.promptControl).toBeUndefined();
+  expect(take).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['visible output', 'error'],
+  ['abort', 'aborted'],
+  ['caller cancellation', 'aborted'],
+  ['success', 'stop'],
+])(
+  'never reopens a control after %s even if Pi omits the response',
+  async (scenario, reason) => {
+    const s = nativeFixture();
+    const controller = new AbortController();
+    s.append({ role: 'user', content: 'maxthink trace', timestamp: 1 });
+    const failed = message({
+      model: 'deep',
+      stopReason: 'error',
+      errorMessage: 'fetch failed',
+    });
+    if (scenario === 'visible output')
+      s.delegate.mockReturnValueOnce(
+        events(
+          {
+            type: 'text_delta',
+            contentIndex: 0,
+            delta: 'answer',
+            partial: failed,
+          },
+          { type: 'error', reason: 'error', error: failed },
+        ),
+      );
+    if (scenario === 'abort')
+      s.delegate.mockImplementationOnce(() => {
+        throw new DOMException('fetch failed', 'AbortError');
+      });
+    if (scenario === 'caller cancellation')
+      s.delegate.mockImplementationOnce(() => {
+        controller.abort();
+        throw new Error('fetch failed');
+      });
+    const { result } = await consume(
+      s.stream({ messages: s.messages }, controller.signal),
+    );
+    expect(result.stopReason).toBe(reason);
+    s.manager.appendContextEdit(s.manager.appendMessage(result), null);
+    expect(await s.dispatch()).toBe('stop');
+    expect(s.state.lastDecision?.promptControl).toBeUndefined();
+    expect(s.delegate.mock.calls.map(([m]) => m.id)).toEqual([
+      'deep',
+      'primary',
+    ]);
+  },
+);
 
 it('matches the latest native steering prompt before multiple custom messages despite timestamp drift and duplicate content', async () => {
   const s = nativeFixture();
