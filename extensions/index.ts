@@ -1,4 +1,6 @@
+import { resolve } from 'node:path';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
+import type { UserMessage } from '@earendil-works/pi-ai';
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -7,6 +9,7 @@ import type {
 import { registerCommands } from './commands';
 import { loadRouterConfig, profileNames, resolveProfileName } from './config';
 import { MAX_DEBUG_HISTORY } from './constants';
+import { createEffortQueue } from './effort-queue';
 import { aggregateDecisions } from './observability/stats';
 import { registerRouterProvider } from './provider';
 import type { ProviderHolds } from './provider-failover';
@@ -24,6 +27,7 @@ import type {
   RouterMode,
   RouterPersistedState,
   RouterPinByProfile,
+  RouterRuntimeActions,
   RouterThinkingByProfile,
   RoutingDecision,
   RoutingEngine,
@@ -57,6 +61,8 @@ const routerExtension = (pi: ExtensionAPI) => {
   const thinkingByProfile: RouterThinkingByProfile = {};
   let modeOverride: RouterMode | undefined;
   let engineOverride: RoutingEngine | undefined;
+  let engineRevision = 0;
+  const effortQueue = createEffortQueue();
   let resetProviderLearning: (() => void) | undefined;
   let getActiveHolds: ProviderHolds['activeHolds'] | undefined;
   const replay = createRuntimeReplay();
@@ -120,13 +126,17 @@ const routerExtension = (pi: ExtensionAPI) => {
       return selectedProfile;
     },
     set selectedProfile(value: string | undefined) {
+      if (value !== selectedProfile) effortQueue.clear();
       selectedProfile = value;
     },
     get routerEnabled() {
       return routerEnabled;
     },
     set routerEnabled(value: boolean) {
-      if (routerEnabled && !value) resetProviderLearning?.();
+      if (routerEnabled && !value) {
+        effortQueue.clear();
+        resetProviderLearning?.();
+      }
       routerEnabled = value;
     },
     get lastDecision() {
@@ -160,12 +170,26 @@ const routerExtension = (pi: ExtensionAPI) => {
     get replaySize() {
       return replay.size;
     },
+    get queuedEffort() {
+      return effortQueue.direction;
+    },
+    get takeQueuedEffort() {
+      if (!effortQueue.direction) return undefined;
+      return (user: UserMessage, profile: string) =>
+        lastExtensionContext &&
+        effortQueue.take(user, profile, lastExtensionContext.sessionManager);
+    },
+    get engineRevision() {
+      return engineRevision;
+    },
     get engineOverride() {
       return engineOverride;
     },
     set engineOverride(value: RoutingEngine | undefined) {
-      if (value !== engineOverride) resetProviderLearning?.();
+      if (value === engineOverride) return;
       engineOverride = value;
+      engineRevision++;
+      resetProviderLearning?.();
     },
     get modeOverride() {
       return modeOverride;
@@ -300,6 +324,45 @@ const routerExtension = (pi: ExtensionAPI) => {
 
   const actions = {
     persistState,
+    isCurrentContext: (ctx: ExtensionContext) =>
+      !ownerController.signal.aborted && ownsContext(ctx),
+    runtimeActions: (ctx: ExtensionContext): RouterRuntimeActions => {
+      const signal = ownerController.signal;
+      const profile = selectedProfile;
+      const current = () =>
+        !signal.aborted && ownsContext(ctx) && selectedProfile === profile;
+      return {
+        setEngine: (engine) => {
+          if (!current()) return false;
+          runtimeState.engineOverride = engine;
+          actions.updateStatus(ctx);
+          return true;
+        },
+        setEffort: (action) => {
+          if (!current()) return false;
+          if (action === 'cancel') effortQueue.clear();
+          else if (
+            !ownerSessionId ||
+            !routerEnabled ||
+            !profile ||
+            !effortQueue.queue(action, profile, ctx.sessionManager)
+          )
+            return false;
+          actions.updateStatus(ctx);
+          return true;
+        },
+        resetCache: () => {
+          if (!current() || !resetProviderLearning) return false;
+          resetProviderLearning();
+          actions.updateStatus(ctx);
+          return true;
+        },
+        exportReplay: (path) => {
+          if (!current()) throw new Error('No router replay captures.');
+          return actions.exportReplay(ctx, path);
+        },
+      };
+    },
     exportReplay: (ctx: ExtensionContext, path: string) => {
       if (
         !debugEnabled ||
@@ -308,7 +371,7 @@ const routerExtension = (pi: ExtensionAPI) => {
         ownerController.signal.aborted
       )
         throw new Error('No router replay captures.');
-      return replay.export(ctx.sessionManager, path);
+      return replay.export(ctx.sessionManager, resolve(ctx.cwd, path));
     },
     clearDebugHistory: (ctx: ExtensionContext) => {
       replay.reset();
@@ -333,6 +396,7 @@ const routerExtension = (pi: ExtensionAPI) => {
       requestEpoch += 1;
       isInternalModelSwitch = false;
       pendingThinkingChanges.length = 0;
+      effortQueue.clear();
       resetObservations();
       routerUI.reset();
       const loaded = loadRouterConfig(currentCwd);
@@ -398,7 +462,7 @@ const routerExtension = (pi: ExtensionAPI) => {
         ctx.ui.notify(`Failed to switch to router/${profileName}`, 'error');
         return false;
       }
-      selectedProfile = profileName;
+      runtimeState.selectedProfile = profileName;
       routerEnabled = true;
       saveLastRouterProfile(profileName);
       persistState();
@@ -508,7 +572,7 @@ const routerExtension = (pi: ExtensionAPI) => {
     lastExtensionContext = ctx;
     currentModelRegistry = ctx.modelRegistry;
     currentCwd = ctx.cwd;
-    actions.reloadConfig(ctx);
+    actions.reloadConfig(ctx, { deferStatus: true });
     const restoringEpoch = requestEpoch;
     const hasExplicitStartupModel =
       startReason === 'startup' && hasExplicitCliModel();
@@ -597,7 +661,11 @@ const routerExtension = (pi: ExtensionAPI) => {
   pi.registerEntryRenderer(ROUTER_OUTPUT_ENTRY, renderRouterOutput);
 
   registerCommands(pi, runtimeState, actions, async (ctx, tab) => {
-    const text = await openRouterInspector(ctx, routerUI.adapters, tab);
+    const text = await openRouterInspector(
+      ctx,
+      { ...routerUI.adapters, runtimeActions: actions.runtimeActions(ctx) },
+      tab,
+    );
     if (!text) return;
     if (ctx.mode === 'print') process.stderr.write(`${text}\n`);
     else if (ctx.mode === 'json')
@@ -664,6 +732,8 @@ const routerExtension = (pi: ExtensionAPI) => {
     ownerController.abort();
     ownerController = new AbortController();
     requestEpoch += 1;
+    engineOverride = undefined;
+    effortQueue.clear();
     resetObservations();
     lastPersistedSnapshot = undefined;
     lastExtensionContext = ctx;
@@ -675,6 +745,8 @@ const routerExtension = (pi: ExtensionAPI) => {
     if (!ownsContext(ctx)) return;
     ownerController.abort();
     requestEpoch += 1;
+    engineOverride = undefined;
+    effortQueue.clear();
     resetObservations();
     getActiveHolds = undefined;
     routerUI.reset();
@@ -737,7 +809,7 @@ const routerExtension = (pi: ExtensionAPI) => {
       }
 
       routerEnabled = true;
-      selectedProfile = profileName;
+      runtimeState.selectedProfile = profileName;
       actions.registerRouterProvider();
       saveLastRouterProfile(profileName);
     } else {

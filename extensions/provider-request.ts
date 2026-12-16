@@ -5,6 +5,7 @@ import type {
   CacheRetention,
   Context,
   Model,
+  UserMessage,
 } from '@earendil-works/pi-ai';
 import {
   calculateContextTokens,
@@ -53,7 +54,9 @@ import { evaluateSwitch } from './switch-policy';
 import type {
   ClassifierRequest,
   ClassifierResult,
+  EffortDirection,
   GenerationDiagnostics,
+  PromptControl,
   PromptKeyword,
   ResolvedMode,
   RoutePair,
@@ -104,6 +107,8 @@ interface RequestRouteInput {
   holds?: ProviderHolds;
   cacheRetention?: CacheRetention | undefined;
   getCurrentEngine?: () => RoutingEngine;
+  engineRevision?: number | undefined;
+  takeQueuedEffort?: (user: UserMessage) => EffortDirection | undefined;
   profileName: string;
   profile: RouterProfile;
   config: RouterConfig;
@@ -610,23 +615,41 @@ const planForActivity = (
   );
 };
 
-const applyPromptControl = (
+/** Claim only after cancellable advice. A filtered notification never opens a user turn. */
+const applyUserControl = (
   input: RequestRouteInput,
   selected: SelectedRoute,
   matrix: RouteMatrix,
-  keyword: PromptKeyword,
+  explicit: PromptKeyword | undefined,
   budget: boolean,
   imageAttached: boolean,
+  recovery: boolean,
 ): SelectedRoute => {
-  const retain = (
-    outcome: NonNullable<RoutingDecision['promptControl']>['outcome'],
-  ) => ({
+  const user = input.context.messages.at(-1);
+  const direction =
+    input.takeQueuedEffort &&
+    input.identity.turn &&
+    user?.role === 'user' &&
+    !input.notificationIndices?.includes(input.context.messages.length - 1) &&
+    input.isNativeRequestCurrent?.() !== false &&
+    input.getCurrentConfig() === input.config
+      ? input.takeQueuedEffort(user)
+      : undefined;
+  if (!explicit && !direction) return selected;
+  const keyword = explicit ?? (direction === 'up' ? 'morethink' : 'lessthink');
+  const promptControl = (outcome: PromptControl['outcome']): PromptControl => ({
+    keyword,
+    outcome,
+    ...(direction ? { source: explicit ? 'keyword-over-queue' : 'queue' } : {}),
+  });
+  const retain = (outcome: PromptControl['outcome']) => ({
     ...selected,
-    decision: { ...selected.decision, promptControl: { keyword, outcome } },
+    decision: { ...selected.decision, promptControl: promptControl(outcome) },
   });
   if (input.pinnedTier) return retain('pinned');
   if (budget) return retain('budget');
   if (
+    (!explicit && recovery) ||
     selected.plan.mode?.recovery ||
     input.getCurrentConfig() !== input.config ||
     input.getCurrentMode().mode !== input.mode.mode
@@ -669,7 +692,7 @@ const applyPromptControl = (
           ? 'ops'
           : preference
         : selected.decision.activity,
-      promptControl: { keyword, outcome: 'applied' },
+      promptControl: promptControl('applied'),
     },
   };
 };
@@ -1205,6 +1228,7 @@ const startRouting = (
   const policyKey = () =>
     opaqueId([
       engineFor(),
+      input.engineRevision,
       input.identity.owner,
       input.config.maxSessionBudget,
       input.config.models,
@@ -1347,7 +1371,9 @@ export const prepareRouterRequest = async (
   const toolContinuation = tail?.role === 'toolResult';
   // Never search history for a control. A tool result or idle notification does not open a turn.
   const keyword =
-    input.identity.turn && tail?.role === 'user'
+    input.identity.turn &&
+    tail?.role === 'user' &&
+    tail === input.context.messages.at(-1)
       ? promptKeyword(extractTextFromContent(tail.content))
       : undefined;
   const latest = routingContext(input).messages.findLast(
@@ -1515,15 +1541,15 @@ export const prepareRouterRequest = async (
   if (engineFor() !== engine)
     throw new DOMException('Router engine changed', 'AbortError');
   const advised = selected;
-  if (keyword)
-    selected = applyPromptControl(
-      input,
-      selected,
-      currentMatrix,
-      keyword,
-      budget,
-      imageAttached,
-    );
+  selected = applyUserControl(
+    input,
+    selected,
+    currentMatrix,
+    keyword,
+    budget,
+    imageAttached,
+    recovering || heldFloor,
+  );
   if (reviewResult?.advice && selected.decision.isClassifier)
     selected = applySwitchPolicy(
       input,

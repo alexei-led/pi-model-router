@@ -330,6 +330,39 @@ const result = (id: string): Extract<Message, { role: 'toolResult' }> => ({
   timestamp: Date.now(),
 });
 
+it('never spends pending effort on a tool review or the review consumer', async () => {
+  const s = configured();
+  enableAdvisors(s, 'medium');
+  required(s.state.currentConfig.advisor).reviewEveryRequests = 1;
+  const { messages } = userContext('start');
+  const take = vi.fn(() => 'up' as const);
+  for (const id of ['one', 'two', 'three']) {
+    const assistant = tool(id);
+    s.delegate.mockReturnValueOnce(
+      events({ type: 'done', reason: 'toolUse', message: assistant }),
+    );
+    expect((await consume(s.stream({ messages }))).result.stopReason).toBe(
+      'toolUse',
+    );
+    s.state.takeQueuedEffort = take;
+    messages.push(assistant, result(id));
+    if (id === 'two') await s.waitForReviews(1);
+  }
+  expect(take).not.toHaveBeenCalled();
+  expect(s.delegate.mock.calls.map((call) => call[2]?.reasoning)).toEqual([
+    'medium',
+    'medium',
+    'medium',
+  ]);
+  messages.push({ role: 'user', timestamp: 100, content: 'steer' });
+  await consume(s.stream({ messages }));
+  expect(take).toHaveBeenCalledOnce();
+  expect(s.delegate.mock.calls.at(-1)?.[2]?.reasoning).toBe('high');
+  expect(
+    formatDecision(snapshotDecision(required(s.state.lastDecision))),
+  ).toContain('effort up=applied');
+});
+
 it('keeps one effort step through valid native tool requests, ignores notification text and reviews, and honors fresh steering', async () => {
   const s = configured();
   enableAdvisors(s, 'medium');
@@ -496,10 +529,13 @@ it('preserves Google signed tool compatibility when a keyed plan is invalidated'
   );
   await consume(s.stream({ messages: [goal] }));
   s.state.currentConfig = structuredClone(s.state.currentConfig);
+  const take = vi.fn(() => 'down' as const);
+  s.state.takeQueuedEffort = take;
   expect(
     (await consume(s.stream({ messages: [goal, assistant, result('google')] })))
       .result.stopReason,
   ).toBe('stop');
+  expect(take).not.toHaveBeenCalled();
   expect(s.state.lastDecision).toMatchObject({
     targetLabel: 'test/deep',
     reasonCode: 'continuation',
@@ -697,6 +733,23 @@ it('keeps the failure floor ahead of a lower keyword and distinguishes the safeg
     reasonCode: 'escalation',
     promptControl: { outcome: 'safeguard' },
   });
+  const take = vi.fn(() => 'down' as const);
+  s.state.takeQueuedEffort = take;
+  await consume(
+    s.stream({
+      messages: [
+        ...first.messages,
+        { role: 'user', content: 'work', timestamp: 2 },
+      ],
+    }),
+  );
+  expect(take).toHaveBeenCalledOnce();
+  expect(s.state.lastDecision).toMatchObject({
+    tier: 'medium',
+    thinking: 'medium',
+    promptControl: { source: 'queue', outcome: 'safeguard' },
+  });
+  delete s.state.takeQueuedEffort;
   expect(
     (
       await consume(

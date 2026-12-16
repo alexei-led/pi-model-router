@@ -15,7 +15,10 @@ import { profileNames, resolveContextWindow, resolveMaxTokens } from './config';
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS } from './constants';
 import { MAX_THINKING_LEVEL, parseCanonicalModelRef } from './domain';
 import { createProviderHolds, type ProviderHolds } from './provider-failover';
-import { startRouterProviderStream } from './provider-runtime';
+import {
+  type ProviderControls,
+  startRouterProviderStream,
+} from './provider-runtime';
 import { createProviderTurnCache } from './provider-turns';
 import { availableRoutePairs } from './routing';
 import type {
@@ -25,7 +28,6 @@ import type {
   RouterRequestObservation,
   RouterThinkingByProfile,
   RoutingDecision,
-  RoutingEngine,
 } from './types';
 import { ROUTER_TIERS } from './types';
 
@@ -51,7 +53,7 @@ const supportsReasoning = (
 
 export const registerRouterProvider = (
   pi: ExtensionAPI,
-  state: {
+  state: ProviderControls & {
     lastRegisteredModels: string;
     disposeProvider?: (() => void) | undefined;
     readonly requestEpoch?: number;
@@ -68,7 +70,6 @@ export const registerRouterProvider = (
     readonly pinnedTierByProfile: RouterPinByProfile;
     /** Session-only overrides; absence restores profile policy. */
     readonly modeOverride?: RouterMode | undefined;
-    readonly engineOverride?: RoutingEngine | undefined;
     getActiveHolds?: ProviderHolds['activeHolds'] | undefined;
     resetProviderLearning?: (() => void) | undefined;
     accumulatedCost: number;

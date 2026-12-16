@@ -459,7 +459,17 @@ const snapshotPromptControl = (
   const outcome = PROMPT_CONTROL_OUTCOMES.find(
     (entry) => entry === value.outcome,
   );
-  return keyword && outcome ? { keyword, outcome } : undefined;
+  if (!keyword || !outcome) return;
+  const source = value.source;
+  return {
+    keyword,
+    outcome,
+    ...((source === 'queue' &&
+      (keyword === 'morethink' || keyword === 'lessthink')) ||
+    source === 'keyword-over-queue'
+      ? { source }
+      : {}),
+  };
 };
 
 const snapshotDecisionFields = (

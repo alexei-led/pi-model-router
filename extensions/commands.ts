@@ -17,21 +17,26 @@ import {
 import { modeBypassFor, modeBypassLabel, modeForProfile } from './modes';
 import { effortAdjustments, preservesRouteCoverage } from './routing';
 import type {
+  EffortDirection,
   RouterConfig,
   RouterMode,
   RouterPinByProfile,
+  RouterRuntimeActions,
+  RouterRuntimeObservations,
   RouterThinkingByProfile,
   RouterUIView,
   RoutingDecision,
+  RoutingEngine,
 } from './types';
-import { ROUTER_MODES, ROUTER_TIERS } from './types';
+import { ROUTER_MODES, ROUTER_TIERS, ROUTING_ENGINES } from './types';
 import {
   formatClassifierStats,
   formatDecision,
   formatPinSummary,
   formatThinkingSummary,
 } from './ui';
-import { clock, modelName, tierMeter, usd } from './ui/format';
+import { diagnosticLines, engineLine, runtimeView } from './ui/diagnostics';
+import { clock, count, modelName, tierMeter, usd } from './ui/format';
 import { decisionReason, thinkingSet, thinkingUnchanged } from './ui/notices';
 import { ROUTER_OUTPUT_ENTRY } from './ui/output';
 
@@ -44,6 +49,8 @@ const RETIRED_VERBS: Record<string, string> = {
 };
 
 const LOG_ACTIONS = ['on', 'off', 'clear'] as const;
+const ENGINE_VALUES = [...ROUTING_ENGINES, 'default'] as const;
+const EFFORT_VALUES = ['up', 'down', 'cancel'] as const;
 const MODE_VALUES = [...ROUTER_MODES, 'default'] as const;
 const THINKING_VALUES = ['auto', ...THINKING_LEVELS] as const;
 
@@ -63,7 +70,9 @@ const USAGE = USAGE_ROWS.map(
 
 export const registerCommands = (
   pi: ExtensionAPI,
-  state: {
+  state: RouterRuntimeObservations & {
+    readonly engineOverride: RoutingEngine | undefined;
+    readonly queuedEffort: EffortDirection | undefined;
     readonly currentConfig: RouterConfig;
     routerEnabled: boolean;
     selectedProfile: string | undefined;
@@ -79,6 +88,9 @@ export const registerCommands = (
     readonly lastConfigWarnings: string[];
   },
   actions: {
+    isCurrentContext: (ctx: ExtensionContext) => boolean;
+    runtimeActions: (ctx: ExtensionContext) => RouterRuntimeActions;
+    exportReplay: (ctx: ExtensionContext, path: string) => number;
     persistState: () => void;
     updateStatus: (ctx: ExtensionContext) => void;
     clearDebugHistory: (ctx: ExtensionContext) => void;
@@ -96,8 +108,18 @@ export const registerCommands = (
   },
   openUI?: (ctx: ExtensionContext, tab: RouterUIView) => Promise<void>,
 ) => {
+  const notice = (
+    ctx: ExtensionContext,
+    text: string,
+    level: 'info' | 'error',
+  ) => {
+    if (ctx.mode === 'print') process.stderr.write(`${text}\n`);
+    else if (ctx.mode === 'json')
+      process.stderr.write(`${JSON.stringify({ level, text })}\n`);
+    else ctx.ui.notify(text, level);
+  };
   const usage = (ctx: ExtensionContext, line: string) =>
-    ctx.ui.notify(`Usage: ${line}`, 'error');
+    notice(ctx, `Usage: ${line}`, 'error');
 
   const activeProfile = (ctx: ExtensionContext): string | undefined => {
     if (!state.selectedProfile)
@@ -126,15 +148,19 @@ export const registerCommands = (
 
   /**
    * Multi-line output: a transcript entry in the TUI (kept in the session, out of
-   * model context), stderr in print mode, a display-only message in json mode.
+   * model context), stderr in print mode, a custom message in json mode.
+   * Transient diagnostics must not use sendMessage: Pi retains even non-triggering messages.
    */
   const showOutput = (
     ctx: ExtensionContext,
     title: string,
     lines: readonly string[],
+    transient = false,
   ) => {
     const text = [title, ...lines].join('\n');
     if (ctx.mode === 'print') process.stderr.write(`${text}\n`);
+    else if (ctx.mode === 'json' && transient)
+      process.stderr.write(`${JSON.stringify({ title, lines })}\n`);
     else if (ctx.mode === 'json')
       pi.sendMessage(
         {
@@ -145,7 +171,7 @@ export const registerCommands = (
         },
         { triggerTurn: false },
       );
-    else if (ctx.mode === 'tui')
+    else if (ctx.mode === 'tui' && !transient)
       pi.appendEntry(ROUTER_OUTPUT_ENTRY, { title, lines });
     else ctx.ui.notify(text, 'info');
   };
@@ -170,7 +196,7 @@ export const registerCommands = (
             `${tierMeter(last.tier)} ${modelName(last.targetModelId)} · ${last.thinking}${last.activity ? `  ${last.activity}` : ''}  ${decisionReason(last)}`,
           ]
         : []),
-      `${modeLine()} · activity routing: ${config.activityRouting ?? 'on'} · preset ${preset}`,
+      `${modeLine()} · activity routing: ${config.activityRouting ?? 'on'} · preset ${preset} · ${engineLine(runtimeView(state))}`,
       `Pin: ${formatPinSummary(state.pinnedTierByProfile)} · effort: ${formatThinkingSummary(state.thinkingByProfile)}`,
       `Cost ${usd(state.accumulatedCost)} catalog, advice excluded${budget}`,
       'Details: /router routes · /router classifier · /router usage · /router settings',
@@ -316,6 +342,96 @@ export const registerCommands = (
     ctx.ui.notify(`${modeLine()} · applies from the next request`, 'info');
   };
 
+  const unavailable = (ctx: ExtensionContext) =>
+    notice(
+      ctx,
+      'Router action unavailable. Check the active session and router profile.',
+      'error',
+    );
+
+  const handleEngine = (args: string[], ctx: ExtensionContext) => {
+    const value = ENGINE_VALUES.find((item) => item === args[0]?.toLowerCase());
+    if (args.length) {
+      if (!value || args.length !== 1)
+        return usage(ctx, `/router engine [${ENGINE_VALUES.join('|')}]`);
+      if (
+        !actions
+          .runtimeActions(ctx)
+          .setEngine(value === 'default' ? undefined : value)
+      )
+        return unavailable(ctx);
+    }
+    notice(ctx, engineLine(runtimeView(state)), 'info');
+  };
+
+  const handleEffort = (args: string[], ctx: ExtensionContext) => {
+    if (!args.length)
+      return notice(
+        ctx,
+        `Queued effort: ${state.queuedEffort ?? 'none'}`,
+        'info',
+      );
+    const value = EFFORT_VALUES.find((item) => item === args[0]?.toLowerCase());
+    if (!value || args.length !== 1)
+      return usage(ctx, `/router effort [${EFFORT_VALUES.join('|')}]`);
+    if (!actions.runtimeActions(ctx).setEffort(value)) return unavailable(ctx);
+    notice(
+      ctx,
+      value === 'cancel'
+        ? 'Queued effort cleared.'
+        : `Effort ${value} queued for the next user turn.`,
+      'info',
+    );
+  };
+
+  const handleReplay = (args: string[], ctx: ExtensionContext) => {
+    const [action, path] = args;
+    if (
+      action !== 'export' ||
+      args.length !== 2 ||
+      !path ||
+      path.includes('\0')
+    )
+      return usage(ctx, '/router replay export <path>');
+    try {
+      const exported = actions.runtimeActions(ctx).exportReplay(path);
+      notice(
+        ctx,
+        `Exported ${count(exported, 'router replay capture')}.`,
+        'info',
+      );
+    } catch {
+      notice(
+        ctx,
+        'Router replay export failed. Enable /router log on, collect a successful request and choose a new writable file.',
+        'error',
+      );
+    }
+  };
+
+  const showDiagnostic = (
+    topic: Parameters<typeof diagnosticLines>[0],
+    ctx: ExtensionContext,
+  ) => {
+    const lines = diagnosticLines(
+      topic,
+      runtimeView(state),
+      state.debugHistory,
+    );
+    if (ctx.mode === 'tui' && lines.length > 8) {
+      const view =
+        topic === 'cache' || topic === 'decisions'
+          ? '/router usage'
+          : '/router';
+      lines.splice(
+        7,
+        lines.length,
+        `… ${lines.length - 7} more lines · see ${view}`,
+      );
+    }
+    showOutput(ctx, `Router ${topic}`, lines, true);
+  };
+
   const handleLog = (args: string[], ctx: ExtensionContext) => {
     const action = args[0]?.toLowerCase();
     if (args.length > 1 || (action && !LOG_ACTIONS.some((a) => a === action))) {
@@ -445,6 +561,40 @@ export const registerCommands = (
                 : `Use ${value} mode for this session`,
             'mode ',
           );
+        case 'engine':
+          return items(
+            ENGINE_VALUES,
+            token,
+            (value) =>
+              value === 'default'
+                ? 'Clear the session engine override'
+                : `Use ${value} for this session`,
+            'engine ',
+          );
+        case 'effort':
+          return items(
+            EFFORT_VALUES,
+            token,
+            (value) =>
+              value === 'cancel'
+                ? 'Clear queued effort'
+                : `Step effort ${value} on the next user turn`,
+            'effort ',
+          );
+        case 'cache':
+          return items(
+            ['reset'],
+            token,
+            () => 'Reset local learning, reviews and replay',
+            'cache ',
+          );
+        case 'replay':
+          return items(
+            ['export'],
+            token,
+            () => 'Export to a new file',
+            'replay ',
+          );
         case 'log':
           return items(
             LOG_ACTIONS,
@@ -462,6 +612,7 @@ export const registerCommands = (
       }
     },
     handler: async (args, ctx) => {
+      if (!actions.isCurrentContext(ctx)) return unavailable(ctx);
       const parts = args?.trim().split(/\s+/).filter(Boolean) ?? [];
       const [verb, ...rest] = parts;
       if (!verb) {
@@ -501,6 +652,30 @@ export const registerCommands = (
           return;
         case 'mode':
           handleMode(rest, ctx);
+          return;
+        case 'engine':
+          return handleEngine(rest, ctx);
+        case 'effort':
+          return handleEffort(rest, ctx);
+        case 'replay':
+          return handleReplay(rest, ctx);
+        case 'cache':
+          if (!rest.length) return showDiagnostic(verb, ctx);
+          if (rest.length !== 1 || rest[0] !== 'reset')
+            return usage(ctx, '/router cache [reset]');
+          if (!actions.runtimeActions(ctx).resetCache())
+            return unavailable(ctx);
+          notice(
+            ctx,
+            'Reset local learning, reviews and replay. Provider caches, retained history and holds are unchanged.',
+            'info',
+          );
+          return;
+        case 'decisions':
+        case 'candidates':
+        case 'holds':
+        case 'evidence':
+          if (noArgs(`/router ${verb}`)) showDiagnostic(verb, ctx);
           return;
         case 'log':
           handleLog(rest, ctx);

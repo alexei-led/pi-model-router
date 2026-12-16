@@ -7,6 +7,7 @@ import type {
   Context,
   Model,
   SimpleStreamOptions,
+  UserMessage,
 } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { notificationMessageIndices } from './context';
@@ -21,6 +22,7 @@ import {
 } from './provider-request';
 import type { ProviderTurnCache } from './provider-turns';
 import type {
+  EffortDirection,
   RouterConfig,
   RouterMode,
   RouterPinByProfile,
@@ -29,7 +31,7 @@ import type {
   RoutingDecision,
   RoutingEngine,
 } from './types';
-import { modelChangeNotice } from './ui/notices';
+import { modelChangeNotice, queuedEffortNotice } from './ui/notices';
 
 const REGISTRY_WAIT_TIMEOUT_MS = 5000;
 const REGISTRY_WAIT_INITIAL_DELAY_MS = 50;
@@ -45,7 +47,15 @@ type RequestContext = {
     Partial<Pick<ExtensionContext['ui'], 'notify'>>;
 };
 
-interface ProviderStreamState {
+export interface ProviderControls {
+  readonly engineOverride?: RoutingEngine | undefined;
+  readonly engineRevision?: number | undefined;
+  readonly takeQueuedEffort?:
+    | ((user: UserMessage, profile: string) => EffortDirection | undefined)
+    | undefined;
+}
+
+interface ProviderStreamState extends ProviderControls {
   readonly requestEpoch?: number;
   readonly ownerSignal?: AbortSignal;
   readonly currentModelRegistry: ExtensionContext['modelRegistry'] | undefined;
@@ -53,7 +63,6 @@ interface ProviderStreamState {
   readonly lastExtensionContext: RequestContext | undefined;
   readonly pinnedTierByProfile: RouterPinByProfile;
   readonly thinkingByProfile: RouterThinkingByProfile;
-  readonly engineOverride?: RoutingEngine | undefined;
   readonly modeOverride?: RouterMode | undefined;
   selectedProfile: string | undefined;
   routerEnabled: boolean;
@@ -164,6 +173,7 @@ const prepareStreamRequest = async (
   };
   const branch = branchIds(entries);
   const owner = extensionContext?.sessionManager.getSessionId?.();
+  const { engineRevision, takeQueuedEffort } = state;
   const controls = JSON.stringify([
     pinnedTier,
     thinkingOverrides,
@@ -172,6 +182,7 @@ const prepareStreamRequest = async (
   const isNativeRequestCurrent = () => {
     if (
       !input.isCurrent() ||
+      state.engineRevision !== engineRevision ||
       !state.routerEnabled ||
       state.selectedProfile !== model.id ||
       controls !==
@@ -211,6 +222,13 @@ const prepareStreamRequest = async (
     ...(thinkingOverrides ? { thinkingOverrides } : {}),
     mode: modeFor(config),
     getCurrentMode: () => modeFor(state.currentConfig),
+    engineRevision,
+    ...(takeQueuedEffort
+      ? {
+          takeQueuedEffort: (user: UserMessage) =>
+            takeQueuedEffort(user, model.id),
+        }
+      : {}),
     getCurrentEngine: () => state.engineOverride ?? profile.engine ?? 'table',
     cacheRetention: options?.cacheRetention,
     holds: input.holds,
@@ -248,6 +266,9 @@ const runGeneration = async (
   observe({ stage: 'selected', decision });
   try {
     const context = state.lastExtensionContext;
+    const skipped =
+      !request.toolContinuation && queuedEffortNotice(decision.promptControl);
+    if (skipped) context?.ui.notify?.(skipped, 'warning');
     const notice = modelChangeNotice(previousDecision, decision);
     if (notice && context?.mode === 'tui') context.ui.notify?.(notice, 'info');
   } catch {
@@ -459,6 +480,12 @@ export const startRouterProviderStream = (input: RouterStreamInput): void => {
     },
     get thinkingByProfile() {
       return input.state.thinkingByProfile;
+    },
+    get engineRevision() {
+      return input.state.engineRevision;
+    },
+    get takeQueuedEffort() {
+      return input.state.takeQueuedEffort;
     },
     get engineOverride() {
       return input.state.engineOverride;

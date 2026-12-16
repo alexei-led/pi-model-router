@@ -6,10 +6,12 @@ import type {
 import { describe, expect, it, vi } from 'vitest';
 import { registerCommands } from './commands';
 import { normalizeConfig } from './config';
-import { model } from './test/fixtures';
+import { aggregateDecisions } from './observability/stats';
+import { model, required } from './test/fixtures';
 import type {
   RouterConfig,
   RouterPinByProfile,
+  RouterRuntimeActions,
   RouterThinkingByProfile,
   RoutingDecision,
 } from './types';
@@ -30,6 +32,7 @@ const buildMockPi = () => {
     },
     setModel: vi.fn().mockResolvedValue(true),
     appendEntry: vi.fn(),
+    sendMessage: vi.fn(),
     command: () => {
       if (!registered?.getArgumentCompletions)
         throw new Error('Router command with completions was not registered');
@@ -88,6 +91,13 @@ const buildState = (): MutableCommandState => ({
   pinnedTierByProfile: {} as RouterPinByProfile,
   thinkingByProfile: {} as RouterThinkingByProfile,
   modeOverride: undefined,
+  engineOverride: undefined,
+  queuedEffort: undefined,
+  get decisionStats() {
+    return aggregateDecisions(this.debugHistory);
+  },
+  activeHolds: [],
+  replaySize: 0,
   lastDecision: decision,
   lastNonRouterModel: 'openai/gpt-4o',
   accumulatedCost: 0.05,
@@ -101,7 +111,22 @@ const setup = (mutate?: (state: MutableCommandState) => void) => {
   const pi = buildMockPi();
   const state = buildState();
   mutate?.(state);
+  const runtime = {
+    setEngine: vi.fn<RouterRuntimeActions['setEngine']>((engine) => {
+      state.engineOverride = engine;
+      return true;
+    }),
+    setEffort: vi.fn<RouterRuntimeActions['setEffort']>((action) => {
+      state.queuedEffort = action === 'cancel' ? undefined : action;
+      return true;
+    }),
+    resetCache: vi.fn(() => true),
+    exportReplay: vi.fn(() => 1),
+  };
   const actions = {
+    isCurrentContext: () => true,
+    runtimeActions: () => runtime,
+    exportReplay: runtime.exportReplay,
     persistState: vi.fn(),
     updateStatus: vi.fn(),
     clearDebugHistory: vi.fn((ctx: ExtensionContext) => {
@@ -120,7 +145,7 @@ const setup = (mutate?: (state: MutableCommandState) => void) => {
   const run = (args: string) =>
     cmd.handler(args, ctx as unknown as ExtensionCommandContext);
   const lastNotice = () => ctx.ui.notify.mock.calls.at(-1) ?? [];
-  return { pi, state, actions, ctx, cmd, run, lastNotice };
+  return { pi, state, actions, ctx, cmd, run, lastNotice, runtime };
 };
 
 describe('unified Router commands', () => {
@@ -146,19 +171,29 @@ describe('unified Router commands', () => {
       .handler('usage extra', s.ctx as unknown as ExtensionCommandContext);
     expect(open).toHaveBeenCalledTimes(3);
   });
-  it.each(['usage', 'settings', 'status', 'profile'])(
-    'keeps profile %s addressable explicitly',
-    async (name) => {
-      const s = setup((state) => {
-        state.currentConfig = normalizeConfig({
-          profiles: { [name]: { medium: { model: 'openai/medium' } } },
-        }).config;
-      });
-      expect(s.state.currentConfig.profiles[name]).toBeDefined();
-      await s.run(`profile ${name}`);
-      expect(s.actions.switchToRouterProfile).toHaveBeenCalledWith(name, s.ctx);
-    },
-  );
+  it.each([
+    'usage',
+    'settings',
+    'status',
+    'profile',
+    'decisions',
+    'candidates',
+    'cache',
+    'holds',
+    'evidence',
+    'engine',
+    'effort',
+    'replay',
+  ])('keeps profile %s addressable explicitly', async (name) => {
+    const s = setup((state) => {
+      state.currentConfig = normalizeConfig({
+        profiles: { [name]: { medium: { model: 'openai/medium' } } },
+      }).config;
+    });
+    expect(s.state.currentConfig.profiles[name]).toBeDefined();
+    await s.run(`profile ${name}`);
+    expect(s.actions.switchToRouterProfile).toHaveBeenCalledWith(name, s.ctx);
+  });
 });
 
 describe('/router surface', () => {
@@ -194,6 +229,14 @@ describe('/router surface', () => {
       'pin',
       'thinking',
       'mode',
+      'engine',
+      'effort',
+      'decisions',
+      'candidates',
+      'cache',
+      'holds',
+      'evidence',
+      'replay',
       'log',
       'widget',
       'reload',
@@ -689,4 +732,160 @@ describe('/router mode', () => {
       'Mode: cost (session) · activity routing: on · preset',
     );
   });
+});
+
+describe('runtime commands', () => {
+  it('completes runtime verbs and their arguments, including clears', () => {
+    const { cmd } = setup();
+    expect(cmd.complete('engine ')).toEqual([
+      'engine table',
+      'engine shadow',
+      'engine auto',
+      'engine default',
+    ]);
+    expect(cmd.complete('engine s')).toEqual(['engine shadow']);
+    expect(cmd.complete('effort ')).toEqual([
+      'effort up',
+      'effort down',
+      'effort cancel',
+    ]);
+    expect(cmd.complete('cache ')).toEqual(['cache reset']);
+    expect(cmd.complete('replay ')).toEqual(['replay export']);
+    expect(cmd.complete('replay export ')).toBeNull();
+    expect(cmd.complete('holds ')).toBeNull();
+  });
+
+  it('sets and clears the session engine and queue without persisting them', async () => {
+    const s = setup();
+    await s.run('engine');
+    expect(s.lastNotice()).toEqual(['Engine: table (default)', 'info']);
+    required(s.state.currentConfig.profiles.balanced).engine = 'shadow';
+    await s.run('engine AUTO');
+    expect(s.lastNotice()).toEqual(['Engine: auto (session)', 'info']);
+    await s.run('engine default');
+    expect(s.lastNotice()).toEqual(['Engine: shadow (profile)', 'info']);
+    await s.run('effort up');
+    await s.run('effort down');
+    await s.run('effort');
+    expect(s.lastNotice()).toEqual(['Queued effort: down', 'info']);
+    await s.run('effort cancel');
+    expect(s.state.queuedEffort).toBeUndefined();
+    await s.run('cache reset');
+    expect(s.runtime.resetCache).toHaveBeenCalledOnce();
+    expect(s.lastNotice()[0]).toMatch(
+      /Provider caches, retained history and holds are unchanged/,
+    );
+    expect(s.actions.persistState).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'engine legacy',
+    'engine shadow auto',
+    'effort auto',
+    'effort up down',
+    'cache clear',
+    'cache reset x',
+    'decisions extra',
+    'holds reset',
+    'evidence secret',
+    'candidates now',
+    'replay',
+    'replay export',
+    'replay export a b',
+    'replay export bad\0path',
+    'replay overwrite file',
+  ])('rejects %s without invoking runtime actions', async (args) => {
+    const s = setup();
+    await s.run(args);
+    expect(s.lastNotice()).toEqual([
+      expect.stringMatching(/^Usage: \/router/),
+      'error',
+    ]);
+    for (const action of Object.values(s.runtime))
+      expect(action).not.toHaveBeenCalled();
+  });
+
+  it('reports unavailable runtime controls and never echoes a replay path or thrown provider detail', async () => {
+    const s = setup();
+    s.runtime.setEngine.mockReturnValueOnce(false);
+    s.runtime.setEffort.mockReturnValueOnce(false);
+    s.runtime.resetCache.mockReturnValueOnce(false);
+    s.runtime.exportReplay.mockImplementationOnce(() => {
+      throw new Error('PRIVATE-provider');
+    });
+    for (const command of [
+      'engine auto',
+      'effort up',
+      'cache reset',
+      'replay export PRIVATE-file',
+    ]) {
+      await s.run(command);
+      expect(s.lastNotice()[1]).toBe('error');
+    }
+    await s.run('replay export PRIVATE-file');
+    expect(s.lastNotice()).toEqual([
+      'Exported 1 router replay capture.',
+      'info',
+    ]);
+    expect(JSON.stringify(s.ctx.ui.notify.mock.calls)).not.toContain('PRIVATE');
+  });
+
+  it('does not persist transient TUI output, including holds without group names or a finite reset', async () => {
+    const s = setup();
+    Object.assign(s.ctx, { mode: 'tui' });
+    s.state.debugHistory = [];
+    for (const topic of [
+      'decisions',
+      'candidates',
+      'evidence',
+      'cache',
+      'holds',
+    ]) {
+      await s.run(topic);
+      expect(s.lastNotice()[0]).toMatch(/No (retained|current|active)/);
+    }
+    s.state.activeHolds = [
+      {
+        kind: 'billing',
+        scope: 'PRIVATE/group',
+        until: Infinity,
+        resetKnown: false,
+        streak: 1,
+      },
+    ];
+    await s.run('holds');
+    expect(s.lastNotice()[0]).toContain('billing blocked');
+    expect(s.lastNotice()[0]).not.toContain('PRIVATE');
+    s.state.debugHistory = Array.from({ length: 50 }, (_, timestamp) => ({
+      ...decision,
+      timestamp,
+    }));
+    await s.run('decisions');
+    expect(s.lastNotice()[0]).toContain('more lines · see /router usage');
+    expect(s.pi.sendMessage).not.toHaveBeenCalled();
+    expect(s.pi.appendEntry).not.toHaveBeenCalled();
+  });
+
+  it.each(['print', 'json'])(
+    'keeps %s diagnostics off the session and model context',
+    async (mode) => {
+      const s = setup();
+      Object.assign(s.ctx, { mode });
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        await s.run('engine shadow');
+        expect(stderr).toHaveBeenCalledWith(
+          expect.stringContaining('Engine: shadow'),
+        );
+        await s.run('decisions');
+        expect(stderr).toHaveBeenCalledWith(
+          expect.stringContaining('Router decisions'),
+        );
+        expect(s.pi.sendMessage).not.toHaveBeenCalled();
+        expect(s.pi.appendEntry).not.toHaveBeenCalled();
+      } finally {
+        stderr.mockRestore();
+      }
+    },
+  );
 });

@@ -21,14 +21,16 @@ import {
 } from './test/user-boundary-fixture';
 
 it.each([
-  ['steer', false],
-  ['followUp', false],
-  ['steer', true],
-  ['followUp', true],
+  ['steer', false, false],
+  ['followUp', false, false],
+  ['steer', true, false],
+  ['followUp', true, false],
+  ['steer', false, true],
+  ['followUp', false, true],
 ] as const)(
-  'native SDK consumes %s before activating a queued mode (keyword: %s)',
+  'native SDK consumes %s before activating a queued mode (keyword: %s, effort: %s)',
   { timeout: 20000 },
-  async (delivery, keyed) => {
+  async (delivery, keyed, queuedEffort) => {
     const cwd = mkdtempSync(join(tmpdir(), 'pi-user-boundary-'));
     vi.stubEnv('PI_CODING_AGENT_DIR', cwd);
     onTestFinished(() => {
@@ -131,9 +133,11 @@ it.each([
     const initialPrompt = keyed
       ? 'MoReThInK: run the local fixture.'
       : 'Run the local user-boundary fixture.';
+    if (queuedEffort) await session.prompt('/router effort up');
     const run = session.prompt(initialPrompt);
-    const effort = keyed ? 'high' : 'medium';
+    const effort = keyed || queuedEffort ? 'high' : 'medium';
     await fixture.toolStarted;
+    if (queuedEffort) await session.prompt('/router effort down');
     await session.prompt('/router settings');
     expect(fixture.physical).toEqual([{ model: 'base', effort }]);
     await session[delivery]('Consume the queued user goal.');
@@ -152,12 +156,12 @@ it.each([
       delivery === 'steer'
         ? [
             { model: 'base', effort },
-            { model: 'cheap', effort: 'high' },
+            { model: 'cheap', effort: queuedEffort ? 'medium' : 'high' },
           ]
         : [
             { model: 'base', effort },
             { model: 'base', effort },
-            { model: 'cheap', effort: 'high' },
+            { model: 'cheap', effort: queuedEffort ? 'medium' : 'high' },
           ],
     );
     if (keyed) {

@@ -105,7 +105,7 @@ it('counts only quota exclusions, observes the actual fallback and exposes detac
   });
   expect(first.observation?.selectionMatched).toBe(false);
   const holds = required(s.state.getActiveHolds);
-  expect(holds()).toMatchObject([{ kind: 'quota', scope: 'claude-plan' }]);
+  expect(holds()).toMatchObject([{ kind: 'quota', scope: 'Shared quota' }]);
   required(holds()[0]).until = 0;
   delete s.state.thinkingByProfile.balanced;
   await s.result(2);
@@ -494,7 +494,7 @@ it('backs off confirmed shared quota failures and clears only on a matching post
     const end = now + minutes * 60_000;
     expect(record()).toMatchObject({
       kind: 'quota',
-      scope: 'claude-plan',
+      scope: 'Shared quota',
       until: end,
       resetKnown: false,
     });

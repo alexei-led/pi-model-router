@@ -38,6 +38,34 @@ export const ROUTER_COMMANDS = [
     desc: 'Session mode; default clears it',
   },
   {
+    name: 'engine',
+    args: '[table|shadow|auto|default]',
+    desc: 'Session engine; default clears it',
+  },
+  {
+    name: 'effort',
+    args: '[up|down|cancel]',
+    desc: 'Step effort for the next user turn only',
+  },
+  {
+    name: 'decisions',
+    args: '',
+    desc: 'Retained branch decisions and reviews',
+  },
+  { name: 'candidates', args: '', desc: 'Last request matrix and selection' },
+  {
+    name: 'cache',
+    args: '[reset]',
+    desc: 'Cache estimates; reset local learning, reviews and replay',
+  },
+  { name: 'holds', args: '', desc: 'Active provider holds' },
+  { name: 'evidence', args: '', desc: 'Last request capability ratings' },
+  {
+    name: 'replay',
+    args: 'export <path>',
+    desc: 'Export captures to a new file (requires log on)',
+  },
+  {
     name: 'log',
     args: '[on|off|clear]',
     desc: 'Recent decisions and classifier stats; control collection',

@@ -24,6 +24,7 @@ import {
   tierMeter,
   usdFine,
 } from './ui/format';
+import { controlLabel } from './ui/notices';
 import { formatMode, routerTone, shortReason } from './ui/presentation';
 
 export { openRouterInspector } from './ui/inspector';
@@ -36,8 +37,11 @@ const getDecisionFlags = (decision: RoutingDecision): string[] => {
   const flags: string[] = [];
   if (decision.reviewOnly) flags.push('review-only');
   if (decision.promptControl) {
-    const { keyword, outcome } = decision.promptControl;
-    flags.push(`${keyword}=${outcome}`);
+    flags.push(
+      `${controlLabel(decision.promptControl)}=${decision.promptControl.outcome}`,
+    );
+    if (decision.promptControl.source === 'keyword-over-queue')
+      flags.push('queued effort superseded');
   }
   if (decision.activity) flags.push(`activity=${decision.activity}`);
   else if (decision.routeCell)

@@ -16,6 +16,7 @@ import {
   tierMeter,
   usd,
 } from './format';
+import { controlLabel, PROMPT_CONTROL_LABELS } from './notices';
 
 /** `Opus 5.5 · high`: the model and its effort, as the strip and the Now tab show them. */
 export const routeLabel = (route: RouterUIRoute): string =>
@@ -235,23 +236,13 @@ export const shortReason = (snapshot: RouterUISnapshot): string => {
   return adviceFault(advice.outcome) ?? moveGlyph(move);
 };
 
-const PROMPT_CONTROL_LABELS = {
-  applied: 'one-turn control',
-  'no-eligible-tier': 'no eligible tier in that direction',
-  'no-supported-effort': 'no supported effort in that direction',
-  'effort-override': 'session effort override wins',
-  pinned: 'pin wins',
-  budget: 'soft budget wins',
-  safeguard: 'route safeguard wins',
-} as const;
-
 export const routeReason = (snapshot: RouterUISnapshot): string => {
   const reason = ordinaryRouteReason(snapshot);
   const control = snapshot.promptControl;
   return control &&
     snapshot.lifecycle !== 'off' &&
     snapshot.lifecycle !== 'choosing'
-    ? `${reason} · ${control.keyword}: ${PROMPT_CONTROL_LABELS[control.outcome]}`
+    ? `${reason} · ${controlLabel(control)}: ${PROMPT_CONTROL_LABELS[control.outcome]}`
     : reason;
 };
 

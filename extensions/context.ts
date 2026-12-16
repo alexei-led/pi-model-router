@@ -44,7 +44,7 @@ const textOnly = (message: Message, boundary: { open: boolean }): string =>
         boundary,
       );
 
-const messageKey = (
+export const userMessageKey = (
   timestamp: number,
   content: Extract<Message, { role: 'user' }>['content'],
 ): string =>
@@ -87,7 +87,7 @@ export const notificationMessageIndices = (
           ? entry.message
           : undefined;
     if (!user) continue;
-    const key = messageKey(user.timestamp, user.content);
+    const key = userMessageKey(user.timestamp, user.content);
     const notification =
       entry.type === 'custom_message' &&
       isNotification(entry, notificationTypes);
@@ -96,7 +96,7 @@ export const notificationMessageIndices = (
   }
   return context.messages.flatMap((message, index) =>
     message.role === 'user' &&
-    provenance.get(messageKey(message.timestamp, message.content)) === true
+    provenance.get(userMessageKey(message.timestamp, message.content)) === true
       ? [index]
       : [],
   );

@@ -38,7 +38,9 @@ export type RouterThinkingByProfile = Record<string, RouterThinkingByTier>;
 
 export type EffortCacheSharing = 'shared' | 'separate' | 'unknown';
 
-export type RoutingEngine = 'table' | 'shadow' | 'auto';
+export const ROUTING_ENGINES = ['table', 'shadow', 'auto'] as const;
+export type RoutingEngine = (typeof ROUTING_ENGINES)[number];
+export type EffortDirection = 'up' | 'down';
 export type Billing = 'plan' | 'credits' | 'unknown';
 export type AutoUse = 'normal' | 'excluded' | 'recovery-only';
 export interface CachePolicy {
@@ -518,6 +520,8 @@ export const PROMPT_CONTROL_OUTCOMES = [
   'safeguard',
 ] as const;
 export interface PromptControl {
+  /** Absent for an ordinary first-word control. */
+  source?: 'queue' | 'keyword-over-queue';
   keyword: PromptKeyword;
   outcome: (typeof PROMPT_CONTROL_OUTCOMES)[number];
 }
@@ -821,6 +825,7 @@ export type RouterUIPolicySource = 'config' | 'mode' | 'session';
 export type RouterModeBypass = 'pin' | readonly RouterTier[];
 /** Presentation only: no credentials, transcript text or remote explanations. */
 export interface RouterUISnapshot {
+  runtime?: RouterRuntimeView | undefined;
   profile: string;
   lifecycle: RouterUILifecycle;
   promptControl?: PromptControl | undefined;
@@ -876,6 +881,8 @@ export interface RouterUIComparison {
   replies: number;
 }
 export interface RouterUIAdapters {
+  /** Bound to the owner, branch lifecycle and profile that opened this view. */
+  runtimeActions?: RouterRuntimeActions | undefined;
   getSnapshot: () => RouterUISnapshot;
   /** Atomically compare all before values; reject conflicts; queue next-user-turn controls. */
   applyControls: (
@@ -921,9 +928,26 @@ export interface RouterRuntimeObservations {
   readonly replaySize: number;
 }
 
+export interface RouterRuntimeView extends RouterRuntimeObservations {
+  readonly engine: RoutingEngine;
+  readonly engineSource: 'session' | 'profile' | 'default';
+  readonly queuedEffort: EffortDirection | undefined;
+  readonly lastEngine: EngineSnapshot | undefined;
+}
+
+export interface RouterRuntimeActions {
+  /** False means the view is stale or the action is unavailable. */
+  setEngine: (engine: RoutingEngine | undefined) => boolean;
+  setEffort: (action: EffortDirection | 'cancel') => boolean;
+  resetCache: () => boolean;
+  /** Explicit user action only. Throws a value-free error on failure. */
+  exportReplay: (path: string) => number;
+}
+
 export interface RouterUIRuntimeState
   extends Partial<RouterRuntimeObservations> {
   engineOverride?: RoutingEngine | undefined;
+  readonly queuedEffort?: EffortDirection | undefined;
   readonly resetProviderLearning?: (() => void) | undefined;
   currentConfig: RouterConfig;
   readonly accumulatedCost?: number | undefined;

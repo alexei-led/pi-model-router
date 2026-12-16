@@ -43,6 +43,7 @@ import {
   ROUTER_UI_POLICY_CONTROLS,
 } from '../types';
 import { validateRouterUIControls } from './controls';
+import { runtimeView } from './diagnostics';
 import { routePreferences } from './preview';
 
 const thinkingFields = {
@@ -849,6 +850,7 @@ export const createRouterUIRuntime = (
     const comparison = comparisonOf(state, history);
     return {
       profile,
+      runtime: runtimeView(state),
       accumulatedCost: state.accumulatedCost,
       ...(comparison ? { comparison } : {}),
       chatModels: catalog.entries,

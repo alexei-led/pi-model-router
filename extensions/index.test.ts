@@ -23,13 +23,9 @@ import {
   required,
   typeSafeClassifierRegistry,
 } from './test/fixtures';
+import { classifierResponse } from './test/provider-harness';
 import { tempDirectory } from './test/temp-directory';
-import type {
-  RawRouterConfig,
-  RouterRuntimeObservations,
-  RouterUIAdapters,
-  RoutingEngine,
-} from './types';
+import type { RawRouterConfig, RouterUIAdapters } from './types';
 import * as ui from './ui';
 
 const stateMocks = vi.hoisted(() => ({
@@ -439,27 +435,29 @@ describe('index.ts (orchestrator)', () => {
     routerExtension(mockPi);
     const [, runtime, actions] = required(register.mock.calls[0]);
     register.mockRestore();
-    const state = runtime as typeof runtime &
-      RouterRuntimeObservations & {
-        engineOverride?: RoutingEngine;
-        resetProviderLearning: () => void;
-      };
-    const exportReplay = (
-      actions as typeof actions & {
-        exportReplay: (ctx: ExtensionContext, path: string) => number;
-      }
-    ).exportReplay;
+    const state = runtime;
+    const { exportReplay } = actions;
     const ctx = buildMockCtx();
     const native = { owner: 'PRIVATE-owner', branch: ['PRIVATE-root'] };
     Object.assign(ctx.sessionManager, { getSessionId: () => native.owner });
+    const prompts = new Map<string, string>();
     ctx.sessionManager.getBranch = () =>
-      native.branch.map((id) => ({ type: 'message', id }));
-    const generate = vi.fn(() =>
-      events({
-        type: 'done',
-        reason: 'stop',
-        message: message({ provider: 'openai', model: 'gpt-4o-mini' }),
-      }),
+      native.branch.map((id, index) => ({
+        type: 'message',
+        id,
+        message: {
+          role: 'user',
+          content: prompts.get(id) ?? 'root',
+          timestamp: index + 1,
+        },
+      }));
+    const generate = vi.fn<ExtensionContext['modelRegistry']['streamSimple']>(
+      () =>
+        events({
+          type: 'done',
+          reason: 'stop',
+          message: message({ provider: 'openai', model: 'gpt-4o-mini' }),
+        }),
     );
     Object.assign(ctx.modelRegistry, { streamSimple: generate });
     const emit = async (event: string, reason?: string) => {
@@ -473,8 +471,16 @@ describe('index.ts (orchestrator)', () => {
     );
     const run = (args: string) =>
       command.handler(args, ctx as unknown as ExtensionCommandContext);
-    const send = async () => {
-      native.branch.push(`PRIVATE-${native.branch.length}`);
+    const send = async (
+      content = 'PRIVATE-prompt',
+      signal?: AbortSignal,
+      duplicate = false,
+    ) => {
+      if (!duplicate) {
+        const id = `PRIVATE-${native.branch.length}`;
+        native.branch.push(id);
+        prompts.set(id, content);
+      }
       const provider = required(mockPi.registerProvider.mock.calls.at(-1)?.[1]);
       const stream = required(
         provider.streamSimple?.(
@@ -483,12 +489,12 @@ describe('index.ts (orchestrator)', () => {
             messages: [
               {
                 role: 'user',
-                content: 'PRIVATE-prompt',
+                content,
                 timestamp: native.branch.length,
               },
             ],
           }),
-          { sessionId: 'PRIVATE-transport' },
+          { sessionId: 'PRIVATE-transport', ...(signal ? { signal } : {}) },
         ),
       );
       return await stream.result();
@@ -504,8 +510,297 @@ describe('index.ts (orchestrator)', () => {
       run,
       path,
       save: () => exportReplay(ctx as unknown as ExtensionContext, path),
+      controls: actions.runtimeActions(ctx as unknown as ExtensionContext),
     };
   };
+
+  it('applies engine commands to production selection without extra Shadow calls and reports bounded evidence', async () => {
+    stateMocks.advisors = {
+      advisor: { enabled: true, model: 'typesafe/jev-latest' },
+    };
+    const s = await replayFixture();
+    const classify = vi.fn<ExtensionContext['modelRegistry']['classify']>(
+      async (target, context) => classifierResponse(target, context, 'medium'),
+    );
+    s.ctx.modelRegistry.classify = classify;
+    s.state.currentConfig.models = {
+      tiny: { model: 'openai/tiny', capability: { off: 3 } },
+      regular: {
+        model: 'openai/gpt-4o-mini',
+        evidence: {
+          medium: {
+            source: 'user',
+            date: '2025-01-01',
+            score: 1,
+            confidence: 0.815,
+          },
+        },
+      },
+    };
+    s.ctx.modelRegistry.find.mockImplementation((provider, id) =>
+      model(id, {
+        provider,
+        cost: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 1.25 },
+      }),
+    );
+    await s.run('log on');
+    for (const engine of ['table', 'shadow', 'auto', 'default']) {
+      await s.run(`engine ${engine}`);
+      await s.send();
+      expect(s.state.lastDecision?.engine?.result.engine).toBe(
+        engine === 'default' ? 'table' : engine,
+      );
+      expect(s.generate.mock.calls.at(-1)?.[0].id).toBe(
+        engine === 'auto' ? 'tiny' : 'gpt-4o-mini',
+      );
+      if (engine === 'shadow') {
+        const before = mockPi.appendEntry.mock.calls.length;
+        await s.run('candidates');
+        const notice = () => s.ctx.ui.notify.mock.calls.at(-1)?.[0];
+        expect(notice()).toMatch(/Shadow after gates: ranked/);
+        expect(notice()).toMatch(/tiny · off .*\$0\.0000.*shadow selected/);
+        expect(notice()).not.toMatch(/PRIVATE|primaryId|servedId|scope/);
+        await s.run('evidence');
+        expect(notice()).toContain('3/3 · declaration');
+        expect(notice()).toContain(
+          '1/3 · private · effort · user 2025-01-01 · 82% confidence',
+        );
+        await s.run('cache');
+        expect(notice()).toMatch(/2 samples.*0%/);
+        expect(notice()).toContain('may overlap');
+        await s.run('decisions');
+        expect(notice()).toContain('shadow micro · ranked');
+        expect(mockPi.appendEntry.mock.calls).toHaveLength(before);
+      }
+    }
+    expect(classify).toHaveBeenCalledTimes(4);
+    expect(s.generate).toHaveBeenCalledTimes(4);
+    expect(JSON.stringify(mockPi.appendEntry.mock.calls)).not.toMatch(
+      /engineOverride|queuedEffort/,
+    );
+  });
+
+  it('rejects in-flight advice across an engine round-trip, without spending queued effort', async () => {
+    stateMocks.advisors = {
+      advisor: { enabled: true, model: 'typesafe/jev-latest' },
+    };
+    const s = await replayFixture();
+    s.ctx.modelRegistry.classify = async (target, context) => {
+      await s.run('engine auto');
+      await s.run('engine default');
+      return classifierResponse(target, context, 'medium');
+    };
+    await s.run('effort down');
+    expect((await s.send()).stopReason).toBe('aborted');
+    expect(s.generate).not.toHaveBeenCalled();
+    expect(s.state.queuedEffort).toBe('down');
+  });
+
+  it('binds the same actions to the inspector and rejects all stale actions on a branch change', async () => {
+    const s = await replayFixture();
+    let view: RouterUIAdapters | undefined;
+    const inspect = vi
+      .spyOn(ui, 'openRouterInspector')
+      .mockImplementation(async (_ctx, adapters) => {
+        view = adapters;
+        return undefined;
+      });
+    try {
+      await s.run('settings');
+    } finally {
+      inspect.mockRestore();
+    }
+    const adapters = required<RouterUIAdapters>(view);
+    const controls = required(adapters.runtimeActions);
+    expect(controls.setEngine('shadow')).toBe(true);
+    expect(controls.setEffort('up')).toBe(true);
+    expect(adapters.getSnapshot().runtime).toMatchObject({
+      engine: 'shadow',
+      engineSource: 'session',
+      queuedEffort: 'up',
+    });
+    await s.emit('session_tree');
+    expect(adapters.signal?.aborted).toBe(true);
+    expect(controls.setEngine('auto')).toBe(false);
+    expect(controls.setEffort('down')).toBe(false);
+    expect(controls.resetCache()).toBe(false);
+    expect(() => controls.exportReplay(s.path)).toThrow('No router replay');
+    expect(s.state.queuedEffort).toBeUndefined();
+    expect(s.state.engineOverride).toBeUndefined();
+    expect(existsSync(s.path)).toBe(false);
+  });
+
+  it.each(['reload', 'profile alternate', 'off', 'shutdown', 'fork'])(
+    'clears queued effort on %s without treating config reload as a replacement',
+    async (boundary) => {
+      const s = await replayFixture();
+      s.state.lastNonRouterModel = 'openai/previous';
+      await s.run('engine auto');
+      await s.run('effort down');
+      expect(s.state.queuedEffort).toBe('down');
+      if (boundary === 'shutdown') await s.emit('session_shutdown');
+      else if (boundary === 'fork') {
+        s.native.owner = 'fork';
+        await s.emit('session_start', 'fork');
+      } else await s.run(boundary);
+      expect(s.state.queuedEffort).toBeUndefined();
+      expect(s.state.engineOverride).toBe(
+        ['shutdown', 'fork'].includes(boundary) ? undefined : 'auto',
+      );
+      if (boundary === 'off') expect(s.controls.setEffort('up')).toBe(false);
+    },
+  );
+
+  it('applies effort once to a new native user, not to duplicate, pre-aborted or notification dispatch', async () => {
+    const s = await replayFixture();
+    await s.send('old');
+    await s.run('effort up');
+    await s.send('old', undefined, true);
+    expect(s.generate.mock.calls.at(-1)?.[2]?.reasoning).toBe('medium');
+    expect((await s.send('aborted', AbortSignal.abort())).stopReason).toBe(
+      'aborted',
+    );
+    expect(s.state.queuedEffort).toBe('up');
+    const branch = s.ctx.sessionManager.getBranch;
+    s.ctx.sessionManager.getBranch = () => [
+      ...branch().slice(0, -1),
+      {
+        type: 'custom_message',
+        id: 'notice',
+        customType: 'subagent-notify',
+        content: 'notification',
+        timestamp: new Date(s.native.branch.length).toISOString(),
+      },
+    ];
+    await s.send('notification');
+    expect(s.state.queuedEffort).toBe('up');
+    s.ctx.sessionManager.getBranch = branch;
+    await s.send('real user');
+    expect(s.generate.mock.calls.at(-1)?.[2]?.reasoning).toBe('high');
+    expect(s.state.lastDecision?.promptControl).toEqual({
+      keyword: 'morethink',
+      outcome: 'applied',
+      source: 'queue',
+    });
+    expect(s.state.queuedEffort).toBeUndefined();
+    await s.send('other');
+    expect(s.generate.mock.calls.at(-1)?.[2]?.reasoning).toBe('medium');
+    await s.run('effort up');
+    await s.run('effort down');
+    await s.send('replace queue');
+    expect(s.generate.mock.calls.at(-1)?.[2]?.reasoning).toBe('low');
+    await s.run('effort up');
+    await s.run('effort cancel');
+    await s.send('cancelled');
+    expect(s.generate.mock.calls.at(-1)?.[2]?.reasoning).toBe('medium');
+  });
+
+  it('does not claim a queued effort on an unannounced sibling branch or from a foreign session', async () => {
+    const s = await replayFixture();
+    await s.run('effort up');
+    s.native.branch = ['sibling'];
+    await s.send();
+    expect(s.state.queuedEffort).toBeUndefined();
+    expect(s.generate.mock.calls.at(-1)?.[2]?.reasoning).toBe('medium');
+    s.native.owner = 'foreign';
+    await s.run('effort up');
+    expect(s.state.queuedEffort).toBeUndefined();
+    expect(s.ctx.ui.notify).toHaveBeenLastCalledWith(
+      expect.stringContaining('unavailable'),
+      'error',
+    );
+  });
+
+  it.each([
+    ['pin medium', 'normal', 'medium', 'pin wins'],
+    ['thinking low', 'normal', 'low', 'session effort override wins'],
+    ['budget', 'normal', 'medium', 'soft budget wins'],
+    ['keyword', 'lessthink please', 'low', 'explicit lessthink'],
+    ['keyword', 'nothink please', undefined, 'explicit nothink'],
+  ])(
+    'consumes superseded queue for %s and %s with a reason',
+    async (control, prompt, level, reason) => {
+      const s = await replayFixture();
+      await s.run('effort up');
+      if (control === 'budget') s.state.currentConfig.maxSessionBudget = 0;
+      else if (control !== 'keyword') await s.run(control);
+      await s.send(prompt);
+      expect(s.generate.mock.calls.at(-1)?.[2]?.reasoning).toBe(level);
+      expect(s.ctx.ui.notify).toHaveBeenCalledWith(
+        expect.stringContaining(reason),
+        'warning',
+      );
+      expect(s.state.queuedEffort).toBeUndefined();
+      expect(s.generate).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('steps only declared attempts, reports active holds without private group names and leaves them intact on cache reset', async () => {
+    const s = await replayFixture();
+    s.state.currentConfig.models = {
+      primary: { model: 'openai/gpt-4o-mini', quotaGroup: 'PRIVATE-by-team' },
+    };
+    required(
+      required(s.state.currentConfig.profiles.balanced).medium,
+    ).fallbacks = ['openai/backup'];
+    s.generate.mockReturnValueOnce(
+      events({
+        type: 'error',
+        reason: 'error',
+        error: message({
+          stopReason: 'error',
+          errorMessage:
+            '429 {"code":"subscription_sharing_usage_limit_exceeded"}',
+        }),
+      }),
+    );
+    await s.run('effort up');
+    await s.send();
+    expect(
+      s.generate.mock.calls.map(([target, , options]) => [
+        target.id,
+        options?.reasoning,
+      ]),
+    ).toEqual([
+      ['gpt-4o-mini', 'high'],
+      ['backup', 'high'],
+    ]);
+    await s.run('cache reset');
+    await s.run('holds');
+    expect(s.ctx.ui.notify).toHaveBeenLastCalledWith(
+      expect.stringMatching(/Shared quota · quota · reset unknown/),
+      'info',
+    );
+    expect(JSON.stringify(s.ctx.ui.notify.mock.calls)).not.toContain(
+      'PRIVATE-by-team',
+    );
+    await s.send();
+    expect(s.generate.mock.calls.at(-1)?.[0].id).toBe('backup');
+    expect(s.generate.mock.calls.at(-1)?.[2]?.reasoning).toBe('medium');
+  });
+
+  it('exports only opt-in captures to a new private file, never overwrites, and resets locally', async () => {
+    const s = await replayFixture();
+    await s.run(`replay export ${s.path}`);
+    expect(existsSync(s.path)).toBe(false);
+    await s.run('log on');
+    await s.send();
+    await s.run(`replay export ${s.path}`);
+    const text = readFileSync(s.path, 'utf8');
+    expect(routerReplay.compare(text).steps).toHaveLength(1);
+    await s.send();
+    await s.run(`replay export ${s.path}`);
+    expect(s.ctx.ui.notify).toHaveBeenLastCalledWith(
+      expect.stringContaining('export failed'),
+      'error',
+    );
+    expect(readFileSync(s.path, 'utf8')).toBe(text);
+    expect(JSON.stringify(s.ctx.ui.notify.mock.calls)).not.toContain(s.path);
+    await s.run('cache reset');
+    expect(s.state.replaySize).toBe(0);
+    expect(s.state.debugHistory).toHaveLength(2);
+    expect(s.state.lastDecision?.engine).toBeUndefined();
+  });
 
   it('records debug-opted current generations only, keeps candidates in memory and exports detached selector facts on request', async () => {
     const s = await replayFixture();
@@ -587,8 +882,8 @@ describe('index.ts (orchestrator)', () => {
         interval: 1,
       });
       if (boundary === 'clear') await s.run('log clear');
-      if (boundary === 'reset') s.state.resetProviderLearning();
-      if (boundary === 'engine') s.state.engineOverride = 'shadow';
+      if (boundary === 'reset') await s.run('cache reset');
+      if (boundary === 'engine') await s.run('engine shadow');
       if (boundary === 'config')
         Object.assign(s.state, {
           currentConfig: structuredClone(s.state.currentConfig),

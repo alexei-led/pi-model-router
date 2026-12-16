@@ -283,9 +283,8 @@ export const createProviderHolds = (now = Date.now) => {
         'retryAt' in failure && failure.retryAt !== undefined
           ? future(failure.retryAt, time)
           : undefined;
-      // Each group has its own deadline and recovery streak. Never substitute
-      // an arbitrary group name for a model with disputed membership.
-      const scope = groups.length > 1 ? 'Shared quota' : (groups[0] ?? model);
+      // Keep private group names in the map keys, never in diagnostics or errors.
+      const scope = groups.length ? 'Shared quota' : model;
       let hold: RouterHold | undefined;
       for (const key of groups.length
         ? groups.map(groupKey)
