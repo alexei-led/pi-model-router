@@ -6,6 +6,7 @@ import type {
 } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { EngineSnapshot } from './engine/snapshot';
+import type { DecisionObservation } from './observability/records';
 
 // Descending routing complexity; all tier iteration and ranking derives here.
 export const ROUTER_TIERS = ['high', 'medium', 'low', 'micro'] as const;
@@ -447,6 +448,12 @@ export interface CacheCostShadow {
 
 /** Last terminal attempt's counters; reported cost sums all observed attempts. */
 export interface GenerationDiagnostics {
+  /** Exact delegated model declaration, including a fallback when known. */
+  billing?: Billing | undefined;
+  /** Did a quota hold exclude a route or skip an attempt on this request? */
+  quotaHeld?: boolean | undefined;
+  /** Explicit user effort override in effect on the delegated attempt. */
+  effortOverride?: boolean | undefined;
   /** A differing provider response ID is not an authorized route. */
   reportedModel?: string | undefined;
   modelMismatch?: boolean | undefined;
@@ -517,6 +524,8 @@ export interface PromptControl {
 export interface RoutingDecision {
   /** Runtime-only, omitted by the state allowlist. */
   engine?: EngineSnapshot | undefined;
+  /** Retained diagnostics only; never a live selection or learning input. */
+  observation?: DecisionObservation | undefined;
   /** Allowlisted diagnostic; saved decisions never authorize a prompt control. */
   promptControl?: PromptControl | undefined;
   /** Classifier terminal observation only; never an observed generation. */
