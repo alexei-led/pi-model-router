@@ -1,6 +1,6 @@
 # 0.26 interactive terminal acceptance
 
-**Tested checkout:** `16a69f3d9846518a02e7d92d57b58af8adcb8c11` with installed Pi **1.10.0**, tmux **3.8a** and Node **26.13.1**. Real fullscreen Pi, synthetic in-process providers. **One failed check:** after `/tree`, the router strip kept the abandoned branch's route. The inspector, retained history and next generation used the selected branch.
+**Passed at the source state committed as `31aa0dcd`**, using installed Pi 1.10.0, tmux 3.8a and Node 26.13.1. This run used real fullscreen Pi with synthetic in-process providers. See the separate [local inference run](../live-026.md) for Qwen and Clef Flash.
 
 ## Reproduce
 
@@ -27,9 +27,9 @@ The sandbox selects `router/probe` and approves only `local-judge/choice`, which
 | 120×46 and 32×46              | At both measured sizes, keys 1–5 reached Now (Why and Candidates, demand 2/3), Routes (Details and Evidence, two declarations), Classifier (exact judge, seven operations), Usage (Details, Decisions and Cache) and Settings (Advanced). Tab, Enter, End and Escape reached wrapped content and returned from diagnostics. At 32 columns the header used a numbered tab and some action hints were truncated. |
 | Reset                         | Shift-Tab twice from Settings, then Enter offered confirmation. Escape at 120 left six replay captures visible at 32. Enter again at 32 confirmed reset: zero captures, still eight decisions and one review.                                                                                                                                                                                                  |
 | Interrupt                     | Escape after G9 started streaming produced `cancelled`. The next generation was G10, not a retry.                                                                                                                                                                                                                                                                                                              |
-| Branch **FAIL**               | In `/tree`, filter `G2`, select the Atlas assistant, choose **No summary**. Decisions returned to two decisions and zero reviews. Now showed Atlas medium and default Table. After closing Now the above-editor strip still showed **Birch low, cancelled** for the five-second check. A new turn restored Atlas medium (G10/C9/T2). Also reproduced with a completed Birch turn rather than an interrupt.     |
+| Branch | In `/tree`, filter `G2`, select Atlas, then **No summary**. History returned to two decisions, zero reviews. Now and the strip showed Atlas medium before the next turn. Generation resumed at G10/C9/T2. |
 | Native reload                 | Set Auto, queue effort up, then `/reload`. Engine returned to default Table, queue was empty and a new two-echo loop finished on Atlas medium at G3/C2/T2 with fresh fixture counters.                                                                                                                                                                                                                         |
 
-The runner reports the stale strip and exits nonzero on this base **after** exercising reload. Rerun on the integrated fix; require a clean exit. The separate installed-host `test:classifier-catalog` startup check passed (one test; no inference).
+The first run on `16a69f3d` failed twice: after navigation the strip retained the abandoned Birch route until the next generation. The fix refreshes the strip after restoring the branch. The full scenario above then exited successfully.
 
 This is UI and delegation evidence, not validation of live transports, provider credentials, actual served effort, billing, classifier quality or cache hits. Branch navigation here used the native tree within a single disposable session, not a separate fork. No live-provider or agterm result is claimed.
