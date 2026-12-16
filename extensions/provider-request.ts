@@ -42,10 +42,12 @@ import {
   waitForAbortable,
 } from './provider-turns';
 import {
+  activityForPlan,
   buildRouteMatrix,
   currentPlanPairs,
   decisionForPair,
   planBehaviorKey,
+  planForActivity,
   type RouteMatrix,
   selectBaselinePlan,
   stepPlanEffort,
@@ -233,8 +235,9 @@ const decisionForPlan = (
   input: RequestRouteInput,
   plan: RoutePlan,
   reason: RoutingDecision['reasonCode'],
+  pair: RoutePair = plan.attempts[0],
 ): RoutingDecision => ({
-  ...decisionForPair(input.profileName, plan.attempts[0], reason),
+  ...decisionForPair(input.profileName, pair, reason),
   routeCell: plan.cell,
   ...modeFields(input, plan),
 });
@@ -588,33 +591,6 @@ const scheduleBackgroundReview = (
   );
 };
 
-/** Resolve accepted intent without weakening an undeclared ops floor to generic. */
-const planForActivity = (
-  profile: RouterProfile,
-  matrix: RouteMatrix,
-  tier: RouterTier,
-  activity: RoutePlan['cell'],
-  protectOps = false,
-): RoutePlan | undefined => {
-  const specific = matrix.plans.find(
-    (entry) => entry.tier === tier && entry.cell === activity,
-  );
-  if (specific) return specific;
-  const retainedOps =
-    protectOps &&
-    activity &&
-    !profile.activityResets?.[activity]?.includes(tier) &&
-    !profile.activities?.[activity]?.[tier]
-      ? matrix.plans.find(
-          (entry) => entry.tier === tier && entry.cell === 'ops',
-        )
-      : undefined;
-  return (
-    retainedOps ??
-    matrix.plans.find((entry) => entry.tier === tier && !entry.cell)
-  );
-};
-
 /** Claim only after cancellable advice. A filtered notification never opens a user turn. */
 const applyUserControl = (
   input: RequestRouteInput,
@@ -687,11 +663,7 @@ const applyUserControl = (
       modeSourceTier: undefined,
       costRecovery: undefined,
       ...decisionForPlan(input, plan, selected.decision.reasonCode),
-      activity: preference
-        ? plan.cell === 'ops'
-          ? 'ops'
-          : preference
-        : selected.decision.activity,
+      activity: activityForPlan(selected.decision, plan),
       promptControl: promptControl('applied'),
     },
   };
@@ -1196,11 +1168,7 @@ const applyEscalation = (
     bypassReason,
     classification,
   } = selected.decision;
-  const activity = activityPreference
-    ? plan.cell === 'ops'
-      ? 'ops'
-      : activityPreference
-    : selected.decision.activity;
+  const activity = activityForPlan(selected.decision, plan);
   return {
     plan,
     decision: {
@@ -1485,11 +1453,7 @@ export const prepareRouterRequest = async (
           plan,
           decision: {
             ...decisionForPlan(input, plan, 'cost-recovery'),
-            activity: prior.decision.activityPreference
-              ? plan.cell === 'ops'
-                ? 'ops'
-                : prior.decision.activityPreference
-              : prior.decision.activity,
+            activity: activityForPlan(prior.decision, plan),
             activityPreference: prior.decision.activityPreference,
             advisor: 'bypassed',
             bypassReason: 'tool-continuation',
@@ -1606,7 +1570,8 @@ export const prepareRouterRequest = async (
     economics,
     ticket,
     continuing: !!continuing,
-    decisionFor: (plan) => decisionForPlan(input, plan, 'classifier'),
+    decisionFor: (plan, pair) =>
+      decisionForPlan(input, plan, 'classifier', pair),
     progressAllowed: progressAllowed(input),
     bypass: engineBypass(
       input,

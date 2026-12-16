@@ -4,6 +4,10 @@ import { normalizeConfig } from './config';
 import { selectEngineRoute } from './engine/selection';
 import { routerReplay } from './observability/replay';
 import { aggregateDecisions } from './observability/stats';
+import { createRequestEconomics } from './provider-economics';
+import { bindEngine } from './provider-engine';
+import { createProviderLearning } from './provider-learning';
+import { buildRouteMatrix, decisionForPair } from './routing';
 import { snapshotDecision } from './state';
 import {
   consume,
@@ -19,9 +23,12 @@ import {
   setup,
   userContext,
 } from './test/provider-harness';
-import type { RoutingDecision, RoutingEngine } from './types';
+import type { RouterActivity, RoutingDecision, RoutingEngine } from './types';
 
-const fixture = (engine: RoutingEngine = 'auto') => {
+const fixture = (
+  engine: RoutingEngine = 'auto',
+  activities: Partial<Record<RouterActivity, unknown>> = {},
+) => {
   const s = setup();
   const native = { owner: 'native-owner', branch: ['root'] };
   Object.assign(required(s.state.lastExtensionContext).sessionManager, {
@@ -60,7 +67,7 @@ const fixture = (engine: RoutingEngine = 'auto') => {
         high: { model: 'deep', thinking: 'high' },
         medium: { model: 'primary', thinking: 'medium', fallbacks: ['backup'] },
         low: { model: 'small', thinking: 'low' },
-        activities: { docs: { low: { model: 'docs' } } },
+        activities: { docs: { low: { model: 'docs' } }, ...activities },
       },
     },
   });
@@ -132,7 +139,99 @@ const fixture = (engine: RoutingEngine = 'auto') => {
 
 afterEach(() => vi.useRealTimers());
 
+const replayDecision = (decision: RoutingDecision) => {
+  const recorder = routerReplay.createRecorder();
+  expect(recorder.record(decision.engine, decision)).toBe(true);
+  const text = recorder.encode();
+  expect(text).not.toMatch(/test\/|private input|native-owner/);
+  const step = required(routerReplay.compare(text).steps[0]);
+  expect(step.matchesRecorded).toBe(true);
+  const { input } = required(routerReplay.parse(text).captures[0]);
+  return { step, input };
+};
+
 describe('profile engine binding', () => {
+  it.each([
+    ['auto', 'produce', 'explicit'],
+    ['auto', 'reason', 'reset'],
+    ['auto', 'produce', 'unavailable'],
+    ['auto', 'reason', 'undeclared'],
+    ['shadow', 'reason', 'explicit'],
+    ['shadow', 'produce', 'reset'],
+    ['table', 'produce', 'explicit'],
+  ] as const)(
+    'resolves ops at each destination for %s %s with %s engineering ownership',
+    async (engine, phase, ownership) => {
+      const preference = phase === 'produce' ? 'code' : 'debug';
+      const inherited = ownership === 'undeclared';
+      const s = fixture(engine, {
+        ops: {
+          medium: { model: 'primary', thinking: 'low' },
+          high: { model: 'small', thinking: 'high' },
+        },
+        [preference]: inherited
+          ? { medium: { model: 'primary', thinking: 'high' } }
+          : { high: ownership === 'reset' ? null : { model: 'docs' } },
+      });
+      if (ownership === 'unavailable')
+        required(s.models.find((m) => m.id === 'docs')).input = ['image'];
+      s.answer.activity = 'ops';
+      s.answer.phase = phase;
+      const engineering = { code: 3, debug: 3, ops: 0 };
+      required(s.modelsByName.deep).capability = { high: engineering };
+      required(s.modelsByName.docs).capability = { high: engineering };
+      required(s.modelsByName.small).capability = {
+        high: { ops: 3, default: 0 },
+      };
+      required(s.modelsByName.primary).capability = { low: 1, high: 1 };
+      const cell = inherited
+        ? 'ops'
+        : ownership === 'explicit'
+          ? preference
+          : undefined;
+      const activity = inherited ? 'ops' : preference;
+      const initial = inherited ? preference : 'ops';
+      expect((await s.turn()).model).toBe(
+        engine !== 'auto'
+          ? 'primary'
+          : inherited
+            ? 'small'
+            : cell
+              ? 'docs'
+              : 'deep',
+      );
+      expect(s.decision()).toMatchObject({
+        activityPreference: preference,
+        activity: engine === 'auto' ? activity : initial,
+        routeCell: engine === 'auto' ? cell : initial,
+      });
+      const { result, input, routes } = s.snapshot();
+      const destination = required(
+        input.candidates.find((c) => c.tier === 'high' && c.cell === cell),
+      );
+      expect(routes.find((r) => r.id === destination.id)?.rating).toMatchObject(
+        { matched: activity, score: 3 },
+      );
+      if (engine !== 'auto') expect(result.servedId).toBe(input.tableId);
+      if (engine === 'shadow')
+        expect(result.shadow?.servedId).toBe(destination.id);
+      const replay = replayDecision(s.decision());
+      const choice =
+        engine === 'shadow'
+          ? replay.step.baseline.shadow
+          : replay.step.baseline;
+      expect(
+        replay.input.candidates.find((c) => c.id === choice?.servedId),
+      ).toMatchObject({
+        tier: engine === 'table' ? 'medium' : 'high',
+      });
+      expect(
+        replay.input.candidates.find((c) => c.id === choice?.servedId)?.cell,
+      ).toBe(engine === 'table' ? initial : cell);
+      expect(s.delegate).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each(['auto', 'shadow', 'table'] as const)(
     'executes %s over exact effort/activity, one classifier proposal and no extra generation',
     async (engine) => {
@@ -260,6 +359,178 @@ describe('successful native evidence', () => {
     );
     expect(saved.generation?.reportedCostUsd).toBe(0.01);
   });
+
+  it.each(['auto', 'table', 'shadow'] as const)(
+    'holds the actual fallback for %s votes when the primary stays eligible',
+    async (engine) => {
+      const s = fixture(engine);
+      if (engine !== 'auto') s.profile.switchPolicy = { stability: true };
+      required(s.modelsByName.backup).billing = 'plan';
+      s.delegate.mockReturnValueOnce(failure());
+      expect((await s.turn()).model).toBe('fallback');
+      s.answer.tier = 'high';
+      expect((await s.turn()).model).toBe('fallback');
+      const { input, result } = s.snapshot();
+      expect(input).toMatchObject({
+        continuing: true,
+        dwellRequests: 1,
+        incumbentId: s.route('fallback').id,
+      });
+      expect(input.candidates.map((c) => c.id)).toContain(
+        s.route('primary').id,
+      );
+      expect(input.candidates.map((c) => c.id)).not.toContain(
+        input.incumbentId,
+      );
+      expect(result).toMatchObject({
+        servedId: input.incumbentId,
+        proposedId: s.route('deep').id,
+        reason: 'votes',
+      });
+      expect(s.decision()).toMatchObject({
+        thinking: 'low',
+        isFallback: true,
+        proposedRoute: { model: 'test/deep' },
+      });
+      expect(s.delegate.mock.calls.at(-1)?.[2]?.reasoning).toBe('low');
+      expect(snapshotDecision(s.decision()).observation).toMatchObject({
+        selectionMatched: true,
+        selectedBilling: 'plan',
+      });
+      const { step } = replayDecision(s.decision());
+      expect(step.baseline).toMatchObject({
+        reason: 'votes',
+        held: true,
+        proposedTier: 'high',
+        servedTier: 'medium',
+      });
+      if (engine === 'shadow')
+        expect(step.baseline.shadow).toMatchObject({
+          reason: 'votes',
+          held: true,
+          servedTier: 'medium',
+        });
+      expect((await s.turn()).model).toBe('deep');
+      expect(s.snapshot().input.dwellRequests).toBe(2);
+      expect(replayDecision(s.decision()).step.baseline.held).toBe(false);
+      expect(s.delegate.mock.calls.map(([target]) => target.id)).toEqual([
+        'primary',
+        'fallback',
+        'fallback',
+        'deep',
+      ]);
+    },
+  );
+
+  it('gates a return to the same cell primary on fallback dwell and comparable payback', async () => {
+    const s = fixture();
+    s.profile.switchPolicy = { minDwellRequests: 2 };
+    const backup = required(s.modelsByName.backup);
+    backup.capability = { low: 2 };
+    backup.billing = 'plan';
+    s.delegate.mockReturnValueOnce(failure());
+    expect((await s.turn()).model).toBe('fallback');
+    for (const reason of ['dwell', 'payback']) {
+      expect((await s.turn()).model).toBe('fallback');
+      const { input, result } = s.snapshot();
+      expect(input.fallbackIncumbent).toMatchObject({
+        score: 2,
+        billing: 'plan',
+      });
+      expect(result).toMatchObject({
+        servedId: s.route('fallback').id,
+        proposedId: s.route('primary').id,
+        reason,
+      });
+      expect(s.route('primary').comparison?.horizonDeltaUsd).toBeGreaterThan(0);
+      expect(s.decision().proposedRoute).toMatchObject({
+        model: 'test/primary',
+        thinking: 'medium',
+      });
+      expect(replayDecision(s.decision()).step.baseline).toMatchObject({
+        held: true,
+        reason,
+      });
+    }
+  });
+
+  it('keeps only the eligible ops fallback until an explicit engineering destination wins the vote', async () => {
+    const s = fixture('auto', {
+      ops: { medium: { model: 'primary' }, high: { model: 'docs' } },
+      code: { high: { model: 'deep' } },
+    });
+    s.answer.activity = 'ops';
+    required(s.modelsByName.backup).capability = { low: { ops: 2, code: 3 } };
+    s.delegate.mockReturnValueOnce(failure());
+    expect((await s.turn()).model).toBe('fallback');
+    s.answer.tier = 'high';
+    expect((await s.turn()).model).toBe('fallback');
+    expect(s.snapshot().input.fallbackIncumbent).toMatchObject({
+      activityEligible: true,
+      cell: 'ops',
+      score: 2,
+    });
+    expect(s.decision()).toMatchObject({
+      activity: 'ops',
+      activityPreference: 'code',
+      routeCell: 'ops',
+      proposedRoute: { model: 'test/deep', activity: 'code' },
+    });
+    expect(replayDecision(s.decision()).step.baseline.reason).toBe('votes');
+    expect((await s.turn()).model).toBe('deep');
+    expect(s.decision()).toMatchObject({ activity: 'code', routeCell: 'code' });
+  });
+
+  it('does not hold a successful fallback missing from the new validated attempts', async () => {
+    const s = fixture();
+    s.delegate.mockReturnValueOnce(failure());
+    expect((await s.turn()).model).toBe('fallback');
+    required(s.models.find((m) => m.id === 'fallback')).input = ['image'];
+    s.answer.tier = 'high';
+    expect((await s.turn()).model).toBe('deep');
+    const { input } = s.snapshot();
+    expect(input.continuing).toBe(false);
+    expect(input.fallbackIncumbent).toBeUndefined();
+    expect(input.incumbentId).toBeUndefined();
+    expect(s.route('deep').comparison).toBeUndefined();
+  });
+
+  it.each(['reject', 'retry'])(
+    'preserves explicit order after %s of a held fallback without restarting its primary',
+    async (outcome) => {
+      const s = fixture();
+      required(s.profile.medium).fallbacks = [
+        'test/fallback',
+        'test/docs',
+        'test/small',
+      ];
+      s.delegate.mockReturnValueOnce(failure());
+      expect((await s.turn()).model).toBe('fallback');
+      s.answer.tier = 'high';
+      if (outcome === 'reject')
+        s.actions.beginRequest.mockReturnValue(({ stage, decision }) => {
+          if (stage === 'generating' && decision?.targetModelId === 'fallback')
+            required(s.models.find((m) => m.id === 'fallback')).input = [
+              'image',
+            ];
+        });
+      else s.delegate.mockReturnValueOnce(failure());
+      expect((await s.turn()).model).toBe('docs');
+      expect(s.delegate.mock.calls.map(([target]) => target.id)).toEqual([
+        'primary',
+        'fallback',
+        ...(outcome === 'retry' ? ['fallback'] : []),
+        'docs',
+      ]);
+      expect(s.snapshot().result.reason).toBe('votes');
+      expect(snapshotDecision(s.decision()).observation?.selectionMatched).toBe(
+        false,
+      );
+      expect((await s.turn()).model).toBe('docs');
+      expect(s.snapshot().input.votes).toBeUndefined();
+      expect(s.snapshot().input.dwellRequests).toBe(1);
+    },
+  );
 
   it('gates upgrades using fresh accepted votes and counts only completed generations', async () => {
     const s = fixture();
@@ -483,6 +754,62 @@ describe('matrix and dispatch boundaries', () => {
     },
   );
 
+  it('fails closed if a Table-only fallback becomes excluded before binding a reuse', () => {
+    const {
+      profile,
+      config,
+      modelsByName,
+      registry,
+      history: context,
+      native,
+    } = fixture();
+    const ticket = createProviderLearning().begin({
+      config,
+      policy: 'one',
+      identity: native,
+      context,
+      nowMs: 0,
+    });
+    const economics = createRequestEconomics({
+      config,
+      profile,
+      ticket,
+      context,
+      contextTokens: 1,
+      engine: 'auto',
+      find: registry.find,
+    });
+    const matrix = buildRouteMatrix(profile, economics.find, false, 1);
+    const plan = required(
+      matrix.plans.find((entry) => entry.tier === 'medium'),
+    );
+    const decision = decisionForPair(
+      'balanced',
+      required(plan.attempts[1]),
+      'continuation',
+    );
+    const table = { plan, decision };
+    const reuse = () =>
+      bindEngine({
+        engine: 'auto',
+        mode: 'balanced',
+        config,
+        profile,
+        matrix,
+        table,
+        advised: table,
+        ticket,
+        economics,
+        bypass: 'reuse',
+        continuing: false,
+        progressAllowed: false,
+        decisionFor: vi.fn(),
+      });
+    expect(reuse().decision.targetLabel).toBe('test/fallback');
+    required(modelsByName.backup).autoUse = { balanced: 'excluded' };
+    expect(reuse).toThrow('No eligible engine route: excluded.');
+  });
+
   it('does not transfer Auto-only restrictions to live Shadow dispatch', async () => {
     const s = fixture('shadow');
     required(s.modelsByName.primary).autoUse = { balanced: 'excluded' };
@@ -666,8 +993,8 @@ describe('matrix and dispatch boundaries', () => {
   });
 });
 
-const reviewLoop = () => {
-  const s = fixture();
+const reviewLoop = (engine: RoutingEngine = 'auto') => {
+  const s = fixture(engine);
   required(s.config.advisor).reviewEveryRequests = 2;
   s.history.messages.push(...userContext().messages);
   s.delegate.mockImplementation((target) =>
@@ -736,6 +1063,88 @@ describe('background review movement', () => {
       classifier: { operations: 2 },
       generation: { multipleAttempts: 1 },
     });
+  });
+
+  it.each(['auto', 'shadow'] as const)(
+    'keeps a cost-held Table fallback out of %s ranking after the learning prefix changes',
+    async (engine) => {
+      const s = reviewLoop(engine);
+      const backup = required(s.modelsByName.backup);
+      backup.capability = { low: 3 };
+      backup.billing = 'plan';
+      s.delegate.mockReturnValueOnce(failure());
+      expect((await s.advance()).model).toBe('fallback');
+      s.answer.tier = 'high';
+      const advanceFenced = async () => {
+        // A different native reply digest fences learning without changing the
+        // validated tool call or the earlier context sent for review.
+        const reply = required(s.history.messages.at(-2));
+        reply.timestamp++;
+        const served = await s.advance();
+        const { input } = s.snapshot();
+        expect(input.continuing).toBe(false);
+        expect(input.dwellRequests).toBe(0);
+        expect(input.votes).toBeUndefined();
+        expect(input.incumbentId).toBeUndefined();
+        return {
+          input,
+          served,
+          baseline: replayDecision(s.decision()).step.baseline,
+        };
+      };
+      const reuse = await advanceFenced();
+      expect(reuse.served.model).toBe('fallback');
+      expect(reuse.input.bypass).toBe('reuse');
+      expect(reuse.baseline.reason).toBe('bypass');
+      await s.waitForReviews(1);
+      const fresh = await advanceFenced();
+      expect(fresh.served.model).toBe(
+        engine === 'shadow' ? 'fallback' : 'deep',
+      );
+      expect((fresh.baseline.shadow ?? fresh.baseline).servedTier).toBe('high');
+      if (engine === 'shadow')
+        expect(s.decision().switchCost?.reason).toBe('cost-held');
+      for (const { input } of [reuse, fresh]) {
+        expect(input.fallbackIncumbent?.id).toBe(input.tableId);
+        expect(input.candidates.map((c) => c.id)).toContain(
+          s.route('primary').id,
+        );
+      }
+    },
+  );
+
+  it('reuses the held fallback across reviews without adding votes or retrying the primary', async () => {
+    const s = reviewLoop();
+    s.delegate.mockReturnValueOnce(failure());
+    expect((await s.advance()).model).toBe('fallback');
+    s.answer.tier = 'high';
+    for (const count of [1, 2]) {
+      expect((await s.advance()).model).toBe('fallback');
+      await s.waitForReviews(count);
+      const { input, result } = s.snapshot();
+      expect(input).toMatchObject({
+        bypass: 'reuse',
+        tableId: input.incumbentId,
+        dwellRequests: count * 2 - 1,
+      });
+      expect(input.fallbackIncumbent?.id).toBe(s.route('fallback').id);
+      expect(result.votes?.auto?.count).toBe(count === 1 ? undefined : 1);
+      expect(replayDecision(s.decision()).step.baseline.servedTier).toBe(
+        'medium',
+      );
+      expect((await s.advance()).model).toBe(count === 1 ? 'fallback' : 'deep');
+      expect(replayDecision(s.decision()).step.baseline.reason).toBe(
+        count === 1 ? 'votes' : 'ranked',
+      );
+    }
+    expect(s.delegate.mock.calls.map(([target]) => target.id)).toEqual([
+      'primary',
+      'fallback',
+      'fallback',
+      'fallback',
+      'fallback',
+      'deep',
+    ]);
   });
 
   it('uses one vote per accepted review, preserves it on reuse, and counts generation dwell instead of reviews', async () => {

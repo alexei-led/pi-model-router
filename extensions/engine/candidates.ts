@@ -7,13 +7,15 @@ import {
   type RouterTier,
 } from '../types';
 
-/** One current matrix cell, never an individual generation fallback. */
+/** Facts for a cell primary or the separately validated incumbent attempt. */
 export interface EngineCandidate {
   id: string;
   /** Stable opaque identity of the physical primary + effective effort. */
   primaryId: string;
   tier: RouterTier;
   cell?: RouterActivity | undefined;
+  /** Resolved cell membership when an ops engineering floor varies by tier. */
+  activityEligible?: boolean | undefined;
   score?: number | undefined;
   billing?: Billing | undefined;
   autoUse?: ModelDefinition['autoUse'];
@@ -74,7 +76,9 @@ export const activityPool = (
     candidates.filter((c) => c.cell === activity).map((c) => c.tier),
   );
   return candidates.filter(
-    (c) => c.cell === activity || (!c.cell && !specific.has(c.tier)),
+    (c) =>
+      c.activityEligible ??
+      (c.cell === activity || (!c.cell && !specific.has(c.tier))),
   );
 };
 

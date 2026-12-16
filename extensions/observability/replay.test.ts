@@ -181,6 +181,73 @@ describe('routerReplay capture', () => {
     ).toBe(true);
   });
 
+  it('rekeys a separate incumbent, counts missing evidence and rejects inconsistent source references', () => {
+    const fallback = {
+      id: 'PRIVATE-fallback',
+      primaryId: 'PRIVATE-actual',
+      tier: low.tier,
+      autoUse: { quality: 'excluded' as const },
+      secret: 'PRIVATE',
+    };
+    const text = encoded({
+      fallbackIncumbent: fallback,
+      incumbentId: fallback.id,
+    });
+    expect(text).not.toContain('PRIVATE');
+    expect(
+      routerReplay.compare(text, { mode: 'quality' }).steps[0],
+    ).toMatchObject({
+      matchesRecorded: true,
+      baseline: { servedId: 'c3', servedTier: 'low', reason: 'votes' },
+      alternative: { servedId: 'c2', reason: 'ranked' },
+      unknown: { scores: 1, prices: 1, coldPrices: 3, deltas: 4, billing: 2 },
+    });
+    const doc = routerReplay.parse(text);
+    const row = doc.captures[0];
+    if (!row) throw new Error('missing fixture');
+    const { fallbackIncumbent } = row.input;
+    expect(fallbackIncumbent).toMatchObject({ id: 'c3', primaryId: 'p3' });
+    const tableOnly = {
+      continuing: false,
+      tableId: 'c3',
+      incumbentId: undefined,
+      dwellRequests: 0,
+    };
+    for (const patch of [
+      { fallbackIncumbent: undefined },
+      { continuing: false },
+      { ...tableOnly, incumbentId: 'c3' },
+      { ...tableOnly, votes: { sequence: 0 } },
+      { ...tableOnly, dwellRequests: 1 },
+      { ...tableOnly, tableId: 'c0' },
+      { incumbentId: 'c1' },
+      {
+        incumbentId: 'c1',
+        fallbackIncumbent: { ...fallbackIncumbent, id: 'c1' },
+      },
+      {
+        incumbentId: 'c4',
+        fallbackIncumbent: { ...fallbackIncumbent, id: 'c4' },
+      },
+      ...[
+        { cell: 'ops' },
+        { primaryId: 'p0' },
+        { primaryId: 'p4' },
+        { primaryId: '' },
+        { secret: 'PRIVATE' },
+        { activityEligible: true },
+        { activityEligible: 1 },
+      ].map((invalid) => ({
+        fallbackIncumbent: { ...fallbackIncumbent, ...invalid },
+      })),
+    ]) {
+      const altered = { ...row, input: { ...row.input, ...patch } };
+      expect(() =>
+        routerReplay.parse(JSON.stringify({ ...doc, captures: [altered] })),
+      ).toThrow(/Invalid/);
+    }
+  });
+
   it('does not retain missing, failed, review-only or malformed snapshots', () => {
     const recorder = routerReplay.createRecorder();
     const valid = snapshot();
