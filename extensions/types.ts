@@ -35,7 +35,33 @@ export type RouterThinkingByProfile = Record<string, RouterThinkingByTier>;
 
 export type EffortCacheSharing = 'shared' | 'separate' | 'unknown';
 
+export type RoutingEngine = 'table' | 'shadow' | 'auto';
+export type Billing = 'plan' | 'credits' | 'unknown';
+export type AutoUse = 'normal' | 'excluded' | 'recovery-only';
+export interface CachePolicy {
+  mode: 'explicit' | 'automatic' | 'disabled' | 'unknown';
+  lifetimeMs?: number | undefined;
+  lookbackRequests?: number | undefined;
+}
+
+export type CapabilityScore =
+  | number
+  | Partial<Record<RouterActivity | 'default', number>>;
+export interface CapabilityEvidence {
+  score: CapabilityScore;
+  outputScale?: number | undefined;
+  source: 'user' | 'local' | 'benchmark';
+  date: string;
+  confidence: number;
+}
+
 export interface ModelDefinition {
+  cache?: CachePolicy | undefined;
+  billing?: Billing | undefined;
+  requiresOwnHistory?: boolean | undefined;
+  autoUse?: Partial<Record<RouterMode, AutoUse>> | undefined;
+  capability?: Partial<Record<ThinkingLevel, CapabilityScore>> | undefined;
+  evidence?: Partial<Record<ThinkingLevel, CapabilityEvidence>> | undefined;
   model: string;
   quotaGroup?: string | undefined;
   effortCacheSharing?: EffortCacheSharing | undefined;
@@ -157,6 +183,8 @@ export interface ModeProvenance {
 }
 
 export interface RouterProfile {
+  engine?: RoutingEngine | undefined;
+  coldCreditCapUsd?: number | undefined;
   effortPolicy?: 'table' | undefined;
   /** Runtime-only explicit null/use-tier ownership; never accepted as a JSON field. */
   activityResets?:
@@ -185,6 +213,12 @@ export interface RouterProfile {
 export type StatusLineMode = 'compact' | 'detailed';
 
 export interface RouterSwitchPolicy {
+  stability?: boolean | undefined;
+  minDwellRequests?: number | undefined;
+  upgradeVotes?: number | undefined;
+  downgradeVotes?: number | undefined;
+  downgradeMass?: number | undefined;
+  returnRule?: 'off' | 'shadow' | 'apply' | undefined;
   horizonRequests: number;
   costSensitivity: number;
   strongAdviceConfidence: number;
@@ -412,6 +446,9 @@ export interface CacheCostShadow {
 
 /** Last terminal attempt's counters; reported cost sums all observed attempts. */
 export interface GenerationDiagnostics {
+  /** A differing provider response ID is not an authorized route. */
+  reportedModel?: string | undefined;
+  modelMismatch?: boolean | undefined;
   /** The physical effort passed to Pi, not proof of a transmitted or served value. */
   delegatedThinking?: ThinkingLevel | undefined;
   /** SDK message field, which the host may stamp locally; not backend attestation. */
