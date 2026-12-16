@@ -492,11 +492,9 @@ it.each(['abort', 'sibling', 'steering', 'profile replacement'])(
     const reason = await s.dispatch(controller.signal);
     expect(take).not.toHaveBeenCalled();
     expect(s.state.lastDecision?.promptControl).toBeUndefined();
-    if (change === 'steering') expect(reason).toBe('stop');
-    else {
-      expect(reason).toBe('aborted');
-      expect(s.delegate).not.toHaveBeenCalled();
-    }
+    // A newer native user supersedes this request even when its text matches.
+    expect(reason).toBe('aborted');
+    expect(s.delegate).not.toHaveBeenCalled();
     if (change === 'abort') {
       expect(await s.dispatch()).toBe('stop');
       expect(take).toHaveBeenCalledOnce();
