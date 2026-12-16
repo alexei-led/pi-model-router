@@ -10,7 +10,8 @@ import type {
   UserMessage,
 } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { notificationMessageIndices } from './context';
+import { notificationMessageIndices, promptControlUser } from './context';
+import type { EffortClaim } from './effort-queue';
 import { modeForProfile } from './modes';
 import type { ProviderHolds } from './provider-failover';
 import {
@@ -25,7 +26,6 @@ import {
 } from './provider-request';
 import type { ProviderTurnCache } from './provider-turns';
 import type {
-  EffortDirection,
   RouterConfig,
   RouterMode,
   RouterPinByProfile,
@@ -54,7 +54,7 @@ export interface ProviderControls {
   readonly engineOverride?: RoutingEngine | undefined;
   readonly engineRevision?: number | undefined;
   readonly takeQueuedEffort?:
-    | ((user: UserMessage, profile: string) => EffortDirection | undefined)
+    | ((user: UserMessage, profile: string) => EffortClaim)
     | undefined;
 }
 
@@ -219,6 +219,12 @@ const prepareStreamRequest = async (
     isNativeRequestCurrent,
     context,
     notificationIndices: notifications,
+    getControlUser: () =>
+      promptControlUser(
+        context,
+        state.lastExtensionContext?.sessionManager.getBranch() ?? entries,
+        notifications,
+      ),
     registry,
     identity,
     ...(pinnedTier ? { pinnedTier } : {}),
