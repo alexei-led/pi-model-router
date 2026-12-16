@@ -617,6 +617,16 @@ describe('native notification provenance', () => {
 });
 
 describe('classifier evidence masking before truncation', () => {
+  it('consumes repeated JWT prefixes without losing long tokens or neighboring credentials', () => {
+    const header = 'eyJ'.repeat(100_000);
+    const { state } = buildClassifierContext(
+      { messages: [user(`${header} sk-HIDDEN ${header}.HIDDEN.signature`)] },
+      100,
+    );
+    expect(state.currentRequest.text).toContain('eyJ');
+    expect(state.currentRequest.text).not.toContain('HIDDEN');
+    expect(state.currentRequest.text).toContain('[masked]');
+  });
   it.each([
     'Authorization: Bearer HIDDEN',
     'proxy-authorization: Basic HIDDEN',

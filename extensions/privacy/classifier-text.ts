@@ -47,8 +47,15 @@ export const maskClassifierText = (
         mask,
       )
       .replace(/:\/\/[^\s/@]+@/g, '://*@')
+      // Consume even a header without a dot once, rather than rescanning its
+      // suffix for every embedded eyJ. Keep other token patterns independent.
       .replace(
-        /(?:sk[-_]|rk_live_|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|AKIA|ASIA|AIza|npm_|eyJ[\w-]+\.)[\w./+=~-]{6,}/g,
+        /eyJ[\w-]+(?:\.[\w./+=~-]{6,})?/g,
+        (value: string, offset: number, source: string) =>
+          value.includes('.') ? maskToken(value, offset, source) : value,
+      )
+      .replace(
+        /(?:sk[-_]|rk_live_|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|AKIA|ASIA|AIza|npm_)[\w./+=~-]{6,}/g,
         maskToken,
       )
   );
