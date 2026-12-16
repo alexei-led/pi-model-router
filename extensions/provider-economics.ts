@@ -1,5 +1,6 @@
 import type {
   Api,
+  AssistantMessage,
   CacheRetention,
   Context,
   Model,
@@ -38,12 +39,22 @@ interface RequestFacts {
   ticket: LearningTicket;
 }
 
+// Before any output, the router can only report a failure under the logical profile.
+const isRouterFailureStub = (message: AssistantMessage) =>
+  message.provider === 'router' &&
+  (message.stopReason === 'error' || message.stopReason === 'aborted') &&
+  message.content.length === 0 &&
+  message.responseModel === undefined &&
+  message.responseId === undefined &&
+  message.usage.totalTokens === 0 &&
+  message.usage.output === 0;
+
 /** All assistant history matters, not just the last message. Never authorize a reported substitution. */
 const historyBoundary = (config: RouterConfig, context: Context) => {
   const models = new Set<string>();
   let isolated = false;
   for (const message of context.messages) {
-    if (message.role !== 'assistant') continue;
+    if (message.role !== 'assistant' || isRouterFailureStub(message)) continue;
     const ref = `${message.provider}/${message.model}`;
     models.add(ref);
     if (responseModelDiffers(message))
