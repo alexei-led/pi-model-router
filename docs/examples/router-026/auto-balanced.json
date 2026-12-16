@@ -1,0 +1,31 @@
+{
+  "advisor": { "enabled": false, "model": "openrouter/baseten/joey-1" },
+  "models": {
+    "operatorLuna": {
+      "model": "openai-codex/gpt-6-luna",
+      "capability": { "off": 0, "low": 1, "medium": { "docs": 2 } }
+    },
+    "operatorTerra": {
+      "model": "openai-codex/gpt-6.1-terra",
+      "capability": { "medium": 2 }
+    },
+    "operatorSol": {
+      "model": "openai-codex/gpt-6.1-sol",
+      "capability": { "high": 3 }
+    }
+  },
+  "profiles": {
+    "balanced": {
+      "engine": "auto",
+      "mode": "balanced",
+      "activityPreset": "off",
+      "advisor": { "models": [] },
+      "baselineTier": "medium",
+      "micro": { "model": "operatorLuna", "thinking": "off" },
+      "low": { "model": "operatorLuna", "thinking": "low" },
+      "medium": { "model": "operatorTerra", "thinking": "medium" },
+      "high": { "model": "operatorSol", "thinking": "high" },
+      "activities": { "docs": { "low": { "thinking": "medium" } } }
+    }
+  }
+}

@@ -1,0 +1,10 @@
+[
+  {
+    "model": "sample/fictional",
+    "thinking": "low",
+    "score": { "docs": 1, "ops": 0 },
+    "source": "user",
+    "date": "2024-02-29",
+    "confidence": 0.5
+  }
+]

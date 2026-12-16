@@ -1,0 +1,18 @@
+{
+  "profiles": {
+    "codex": {
+      "mode": "balanced",
+      "activityPreset": "auto",
+      "micro": { "model": "openai-codex/gpt-6-luna", "thinking": "off" },
+      "low": { "model": "openai-codex/gpt-6-luna", "thinking": "high" },
+      "medium": { "model": "openai-codex/gpt-6.1-terra", "thinking": "medium" },
+      "high": { "model": "openai-codex/gpt-6.2-sol", "thinking": "high" }
+    },
+    "premium-astra": {
+      "activityPreset": "off",
+      "low": { "model": "openai-codex/gpt-6-luna", "thinking": "high" },
+      "medium": { "model": "openai-codex/gpt-6.1-terra", "thinking": "medium" },
+      "high": { "model": "openai-codex/gpt-6.3-astra", "thinking": "high" }
+    }
+  }
+}
