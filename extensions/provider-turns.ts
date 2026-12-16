@@ -1,3 +1,7 @@
+import type {
+  SessionBeforeCompactEvent,
+  SessionCompactEvent,
+} from '@earendil-works/pi-coding-agent';
 import { MAX_TURN_CACHE_ENTRIES } from './constants';
 import type { OmittedAttempt } from './context';
 import { isRouterActivity } from './domain';
@@ -37,11 +41,23 @@ interface ControlRetry {
   count: number;
   errorDigest: string;
   intent: Omit<PromptControl, 'outcome'>;
+  compaction?: { attemptId: string; editId: string; id: string };
+}
+
+interface PendingOverflow {
+  owner: string;
+  key: string;
+  retry: ControlRetry;
+  started?: { attemptId: string; editId: string; signal: AbortSignal };
 }
 
 export interface ControlClaim {
   retry: ControlRetry['intent'] | undefined;
-  onControlFailure: (control: PromptControl, error: string) => void;
+  onControlFailure: (
+    control: PromptControl,
+    error: string,
+    overflow: boolean,
+  ) => void;
 }
 
 interface ContinuationRecord {
@@ -144,6 +160,16 @@ export interface ProviderTurnCache {
     plans: readonly RoutePlan[],
   ) => { decision: RoutingDecision; plan: RoutePlan } | undefined;
   claimControlUser: (scope: ControlScope) => ControlClaim | false;
+  onCompaction: (
+    event:
+      | Pick<
+          SessionBeforeCompactEvent,
+          'type' | 'reason' | 'willRetry' | 'branchEntries' | 'signal'
+        >
+      | SessionCompactEvent
+      | undefined,
+    owner: string,
+  ) => void;
   requestCount: (turn: string) => number;
   takeReview: (
     turn: string,
@@ -263,6 +289,7 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
   let classifierOwner: string | undefined;
   const turnRequests = new Map<string, number>();
   const controlUsers = new Map<string, ControlRetry | null>();
+  let overflow: PendingOverflow | undefined;
   const reviews = new Map<string, BackgroundReview>();
   let escalation: EscalationState = {};
   let streamEpoch = 0;
@@ -392,6 +419,48 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
         plan: record.plan,
       };
     },
+    // Summarization may issue multiple router streams. Only a matched pair of
+    // native overflow events can advance the claim past those streams.
+    onCompaction: (event, owner) => {
+      const pending = overflow;
+      overflow = undefined;
+      if (
+        !pending ||
+        pending.owner !== owner ||
+        event?.reason !== 'overflow' ||
+        event.willRetry !== true
+      )
+        return;
+      if (event.type === 'session_before_compact') {
+        const edit = event.branchEntries.at(-1);
+        if (
+          !pending.started &&
+          pending.retry.epoch === streamEpoch &&
+          event.signal?.aborted === false &&
+          edit?.type === 'context_edit' &&
+          edit.replacement === null
+        ) {
+          pending.started = {
+            attemptId: edit.targetId,
+            editId: edit.id,
+            signal: event.signal,
+          };
+          overflow = pending;
+        }
+        return;
+      }
+      const started = pending.started;
+      if (!started || started.signal.aborted) return;
+      rememberBounded(controlUsers, pending.key, {
+        ...pending.retry,
+        epoch: streamEpoch,
+        compaction: {
+          attemptId: started.attemptId,
+          editId: started.editId,
+          id: event.compactionEntry.id,
+        },
+      });
+    },
     // A trailing custom message can change the turn digest without a new user.
     claimControlUser: ({
       owner,
@@ -410,6 +479,10 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
         if (
           !previous ||
           previous.epoch + 1 !== streamEpoch ||
+          previous.compaction?.id !== omitted.compaction?.id ||
+          previous.compaction?.editId !== omitted.compaction?.editId ||
+          (previous.compaction &&
+            previous.compaction.attemptId !== omitted.id) ||
           previous.tailId !== tailId ||
           previous.config !== config ||
           previous.profile !== profile ||
@@ -423,8 +496,8 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
       rememberBounded(controlUsers, key, null);
       return {
         retry: previous?.intent,
-        onControlFailure: ({ keyword, source }, error) => {
-          rememberBounded(controlUsers, key, {
+        onControlFailure: ({ keyword, source }, error, isOverflow) => {
+          const retry = {
             epoch: streamEpoch,
             tailId,
             config,
@@ -434,7 +507,9 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
             count: omitted?.count ?? 0,
             errorDigest: opaqueId(error),
             intent: { keyword, ...(source ? { source } : {}) },
-          });
+          };
+          if (!isOverflow) rememberBounded(controlUsers, key, retry);
+          else if (!previous?.compaction) overflow = { owner, key, retry };
         },
       };
     },
@@ -566,6 +641,7 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
       advisedTurns.clear();
       turnRequests.clear();
       controlUsers.clear();
+      overflow = undefined;
       escalation = {};
       goal = undefined;
       generationEpoch = ++streamEpoch;

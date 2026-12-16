@@ -1,13 +1,14 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
-import type {
-  Api,
-  AssistantMessage,
-  AssistantMessageEventStream,
-  Context,
-  Model,
-  SimpleStreamOptions,
-  UserMessage,
+import {
+  type Api,
+  type AssistantMessage,
+  type AssistantMessageEventStream,
+  type Context,
+  isContextOverflow,
+  type Model,
+  type SimpleStreamOptions,
+  type UserMessage,
 } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { notificationMessageIndices, promptControlUser } from './context';
@@ -409,6 +410,26 @@ const startStream = (input: ActiveRouterStreamInput): void => {
       }
       if (outcome.status === 'failed') {
         partialMessage = outcome.partialMessage;
+        // Pi alone initiates recovery. Classify the router error Pi will see,
+        // never a physical response or a failure after output.
+        const { onControlFailure } = prepared.request;
+        if (
+          outcome.controlFailure &&
+          !generationAborted &&
+          onControlFailure &&
+          decision.promptControl &&
+          current() &&
+          canRecordCompletion()
+        ) {
+          const error =
+            outcome.error instanceof Error
+              ? outcome.error.message
+              : String(outcome.error);
+          partialMessage = createErrorMessage(model, error);
+          const overflow = isContextOverflow(partialMessage);
+          if (overflow || outcome.controlFailure === 'exhausted')
+            onControlFailure(decision.promptControl, error, overflow);
+        }
         throw outcome.error;
       }
       try {
