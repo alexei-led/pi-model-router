@@ -58,6 +58,9 @@ const sharedMetadata = (
     const observation = resolve((entry) => entry.evidence?.[effort]);
     if (observation !== undefined) evidence[effort] = observation;
   }
+  // A disputed group is not a single backend fact. Leave each validated
+  // declaration intact so shared holds can cover every declared membership.
+  const quotaGroup = resolve((entry) => entry.quotaGroup);
   const metadata: Partial<ModelDefinition> = {
     autoUse: Object.keys(autoUse).length ? autoUse : undefined,
     capability: Object.keys(capability).length ? capability : undefined,
@@ -69,7 +72,7 @@ const sharedMetadata = (
     ),
     cache: resolve((entry) => entry.cache),
     effortCacheSharing: resolve((entry) => entry.effortCacheSharing),
-    quotaGroup: resolve((entry) => entry.quotaGroup),
+    ...(quotaGroup ? { quotaGroup } : {}),
   };
   if (conflict)
     warnings?.push(
@@ -92,14 +95,21 @@ export const reconcileModelAliases = (
 };
 
 /** A canonical physical identity must never be interpreted as another alias. */
+export const canonicalModelIdentity = (
+  config: RouterConfig,
+  ref: string,
+): string =>
+  config.models && !ref.includes('/') && Object.hasOwn(config.models, ref)
+    ? (config.models[ref]?.model ?? ref)
+    : ref;
+
 export const modelMetadata = (
   config: RouterConfig,
   ref: string,
 ): ModelDefinition | undefined => {
   const models = config.models;
   if (!models) return undefined;
-  const model =
-    !ref.includes('/') && Object.hasOwn(models, ref) ? models[ref]?.model : ref;
+  const model = canonicalModelIdentity(config, ref);
   const matches = Object.values(models).filter(
     (entry) => entry.model === model,
   );

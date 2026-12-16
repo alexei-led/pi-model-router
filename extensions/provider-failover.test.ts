@@ -80,6 +80,126 @@ it('uses an independent fallback until the shared Claude window resets', async (
   expect((await s.result(3)).result.model).toBe('opus');
 });
 
+const conflictingAliases = (reverse: boolean) => {
+  const primary = {
+    opus: { model: 'claude-work/opus', quotaGroup: 'private-X' },
+  };
+  const alternate = {
+    alias: { model: 'claude-work/opus', quotaGroup: 'private-Y' },
+  };
+  return {
+    ...(reverse ? { ...alternate, ...primary } : { ...primary, ...alternate }),
+    omitted: { model: 'claude-work/opus' },
+    sonnet: { model: 'claude-work/sonnet', quotaGroup: 'private-X' },
+    sol: { model: 'openai-work/sol', quotaGroup: 'private-Y' },
+    'claude-work/opus': { model: 'valar/deepseek', quotaGroup: 'private-Z' },
+  };
+};
+
+it.each([false, true])(
+  'skips both declared quota peers but not an independent fallback until expiry (reverse: %s)',
+  async (reverse) => {
+    const now = clock();
+    const s = fixture();
+    const { config, warnings } = normalizeConfig({
+      models: conflictingAliases(reverse),
+      profiles: {
+        balanced: {
+          medium: {
+            model: 'omitted',
+            fallbacks: ['sonnet', 'openai-work/sol', 'valar/deepseek'],
+          },
+        },
+      },
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings.join()).not.toMatch(/private-|opus|alias\b/);
+    s.state.currentConfig = config;
+    s.delegate.mockReturnValueOnce(
+      events(
+        rejected('429 {"code":"subscription_sharing_usage_limit_exceeded"}'),
+      ),
+    );
+    expect((await s.result(1)).result.model).toBe('deepseek');
+    expect((await s.result(2)).result.model).toBe('deepseek');
+    vi.setSystemTime(now + 15 * 60_000);
+    expect((await s.result(3)).result.model).toBe('opus');
+    expect(s.calls()).toEqual(['opus', 'deepseek', 'deepseek', 'opus']);
+  },
+);
+
+it.each(['direct', 'normalized', 'reloaded'] as const)(
+  'checks every exact-model membership and clears only expired streaks on success (%s)',
+  (source) => {
+    const raw = { models: conflictingAliases(false), profiles: {} };
+    const normalized = normalizeConfig(raw).config;
+    const config =
+      source === 'direct'
+        ? raw
+        : source === 'normalized'
+          ? normalized
+          : normalizeConfig(JSON.parse(JSON.stringify(normalized))).config;
+    let now = 1_000_000;
+    const holds = createProviderHolds(() => now);
+    const quota = { kind: 'quota', shared: true } as const;
+    const first = now + 15 * 60_000;
+    holds.record(config, 'opus', { kind: 'capacity' });
+    expect(holds.lookup(config, 'alias')?.kind).toBe('capacity');
+    expect(holds.lookup(config, 'sonnet')).toBeUndefined();
+    expect(holds.lookup(config, 'sol')).toBeUndefined();
+    holds.record(config, 'claude-work/sonnet', quota);
+    expect(holds.lookup(config, 'alias')?.until).toBe(first);
+    expect(holds.lookup(config, 'openai-work/sol')).toBeUndefined();
+    now += 1000;
+    holds.record(config, 'openai-work/sol', quota);
+    expect(holds.lookup(config, 'claude-work/opus')?.until).toBe(first + 1000);
+    now = first;
+    holds.success('omitted', now, config);
+    expect(holds.lookup(config, 'opus')?.until).toBe(first + 1000);
+    now += 1000;
+    expect(holds.lookup(config, 'alias')).toBeUndefined();
+    expect(holds.record(config, 'alias', quota)?.until).toBe(now + 30 * 60_000);
+    expect(holds.lookup(config, 'sonnet')?.until).toBe(now + 15 * 60_000);
+    expect(holds.lookup(config, 'sol')?.until).toBe(now + 30 * 60_000);
+    expect(holds.lookup(config, 'valar/deepseek')).toBeUndefined();
+    now += 30 * 60_000;
+    holds.success('claude-work/opus', now, config);
+    expect(holds.record(config, 'omitted', quota)?.until).toBe(
+      now + 15 * 60_000,
+    );
+  },
+);
+
+it('holds only validated group declarations and keeps a longer model cooldown separate', () => {
+  const { config, warnings } = normalizeConfig({
+    models: {
+      ...conflictingAliases(false),
+      'private-invalid': {
+        model: 'claude-work/opus',
+        quotaGroup: 'private-Z ',
+        quotaGroups: ['private-Z'],
+      },
+    },
+  });
+  expect(warnings.join()).not.toMatch(/private-|opus/);
+  let now = 1_000_000;
+  const holds = createProviderHolds(() => now);
+  const hold = holds.record(config, 'alias', {
+    kind: 'billing',
+    shared: true,
+    retryAt: now + 5000,
+  });
+  expect(hold?.scope).not.toMatch(/private-|opus|alias/);
+  holds.record(config, 'opus', { kind: 'capacity' });
+  expect(holds.lookup(config, 'sonnet')?.kind).toBe('billing');
+  expect(holds.lookup(config, 'sol')?.kind).toBe('billing');
+  expect(holds.lookup(config, 'valar/deepseek')).toBeUndefined();
+  now += 5000;
+  expect(holds.lookup(config, 'sonnet')).toBeUndefined();
+  expect(holds.lookup(config, 'sol')).toBeUndefined();
+  expect(holds.lookup(config, 'omitted')?.kind).toBe('capacity');
+});
+
 it('treats an ambiguous 429 as a target hold even when models share a quota group', async () => {
   const now = clock();
   const s = fixture();

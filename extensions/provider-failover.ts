@@ -1,4 +1,5 @@
 import type { Api, SimpleStreamOptions } from '@earendil-works/pi-ai';
+import { canonicalModelIdentity } from './model-metadata';
 import type { RouterConfig } from './types';
 
 const MINUTE = 60_000;
@@ -210,13 +211,13 @@ export const observeDelegateFailure = (
   };
 };
 
-const quotaGroupFor = (config: RouterConfig, model: string) => {
+const quotaGroupsFor = (config: RouterConfig, model: string) => {
   const groups = new Set(
     Object.values(config.models ?? {}).flatMap((entry) =>
       entry.model === model && entry.quotaGroup ? [entry.quotaGroup] : [],
     ),
   );
-  return groups.size === 1 ? groups.values().next().value : undefined;
+  return [...groups].sort((a, b) => a.localeCompare(b));
 };
 
 export const describeHold = (hold: Hold): string => {
@@ -255,15 +256,16 @@ export const createProviderHolds = (now = Date.now) => {
   return {
     now,
     lookup: (config: RouterConfig, ref: string) => {
-      const group = quotaGroupFor(config, ref);
-      return later(
-        active(modelKey(ref)),
-        group ? active(groupKey(group)) : undefined,
-      );
+      const model = canonicalModelIdentity(config, ref);
+      let hold = active(modelKey(model));
+      for (const group of quotaGroupsFor(config, model))
+        hold = later(hold, active(groupKey(group)));
+      return hold;
     },
     success: (ref: string, startedAt: number, config?: RouterConfig) => {
-      const group = config && quotaGroupFor(config, ref);
-      for (const key of [modelKey(ref), ...(group ? [groupKey(group)] : [])]) {
+      const model = config ? canonicalModelIdentity(config, ref) : ref;
+      const groups = config ? quotaGroupsFor(config, model) : [];
+      for (const key of [modelKey(model), ...groups.map(groupKey)]) {
         const hold = holds.get(key);
         if (hold && hold.until <= startedAt) holds.delete(key);
       }
@@ -271,45 +273,56 @@ export const createProviderHolds = (now = Date.now) => {
     record: (config: RouterConfig, ref: string, failure: Failure) => {
       const { kind } = failure;
       if (kind === 'request' || kind === 'unknown') return undefined;
-      const group =
-        'shared' in failure && failure.shared
-          ? quotaGroupFor(config, ref)
-          : undefined;
-      const key = group ? groupKey(group) : modelKey(ref);
-      const running = holds.get(key);
+      const model = canonicalModelIdentity(config, ref);
+      const groups =
+        kind !== 'capacity' && 'shared' in failure && failure.shared
+          ? quotaGroupsFor(config, model)
+          : [];
       const time = now();
-      const streak =
-        kind !== 'billing' && running?.kind === kind
-          ? Math.min(running.streak + Number(running.until <= time), 5)
-          : 1;
       const retryAt =
         'retryAt' in failure && failure.retryAt !== undefined
           ? future(failure.retryAt, time)
           : undefined;
-      const delay =
-        kind === 'capacity'
-          ? Math.min(15_000 * 2 ** (streak - 1), 3 * MINUTE)
-          : Math.min(15 * MINUTE * 2 ** (streak - 1), 120 * MINUTE);
-      const until = retryAt ?? (kind === 'billing' ? Infinity : time + delay);
-      const hold = write(
-        key,
-        {
-          scope: group ?? ref,
-          kind,
-          until,
-          resetKnown: retryAt !== undefined,
-          streak,
-        },
-        time,
-      );
+      // Each group has its own deadline and recovery streak. Never substitute
+      // an arbitrary group name for a model with disputed membership.
+      const scope = groups.length > 1 ? 'Shared quota' : (groups[0] ?? model);
+      let hold: Hold | undefined;
+      for (const key of groups.length
+        ? groups.map(groupKey)
+        : [modelKey(model)]) {
+        const running = holds.get(key);
+        const streak =
+          kind !== 'billing' && running?.kind === kind
+            ? Math.min(running.streak + Number(running.until <= time), 5)
+            : 1;
+        const delay =
+          kind === 'capacity'
+            ? Math.min(15_000 * 2 ** (streak - 1), 3 * MINUTE)
+            : Math.min(15 * MINUTE * 2 ** (streak - 1), 120 * MINUTE);
+        const until = retryAt ?? (kind === 'billing' ? Infinity : time + delay);
+        hold = later(
+          hold,
+          write(
+            key,
+            { scope, kind, until, resetKnown: retryAt !== undefined, streak },
+            time,
+          ),
+        );
+      }
       const modelRetryAt =
         'modelRetryAt' in failure && failure.modelRetryAt !== undefined
           ? future(failure.modelRetryAt, time)
           : undefined;
       if (modelRetryAt !== undefined)
         write(
-          modelKey(ref),
-          { scope: ref, kind, until: modelRetryAt, resetKnown: true, streak },
+          modelKey(model),
+          {
+            scope: model,
+            kind,
+            until: modelRetryAt,
+            resetKnown: true,
+            streak: hold?.streak ?? 1,
+          },
           time,
         );
       return hold;

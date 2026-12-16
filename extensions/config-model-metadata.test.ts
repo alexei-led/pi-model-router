@@ -245,10 +245,22 @@ describe('exact physical identity', () => {
         expect(modelMetadata(config, ref)).toEqual(safe);
         expect(modelMetadata({ profiles: {}, models }, ref)).toEqual(safe);
       }
+      expect(config.models?.restrictive?.quotaGroup).toBe(
+        restrictive.quotaGroup,
+      );
+      expect(config.models?.permissive?.quotaGroup).toBe(permissive.quotaGroup);
       expect(config.profiles.work?.medium?.thinkingLevels).toBeUndefined();
       expect(config.profiles.work?.medium?.resolvedFallbacks).toEqual([
-        { ...safe, thinkingLevels: ['high'] },
-        { ...safe, thinkingLevels: ['low'] },
+        {
+          ...safe,
+          thinkingLevels: ['high'],
+          quotaGroup: permissive.quotaGroup,
+        },
+        {
+          ...safe,
+          thinkingLevels: ['low'],
+          quotaGroup: restrictive.quotaGroup,
+        },
       ]);
       expect(warnings).toHaveLength(1);
       expect(warnings.join()).not.toContain('PRIVATE_VALUE');
