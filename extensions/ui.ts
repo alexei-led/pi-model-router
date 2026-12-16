@@ -17,14 +17,21 @@ import {
 } from './types';
 import {
   clock,
+  decisionLabel,
+  hasModelMismatch,
   latency,
-  modelName,
   percent,
   TIER_DISPLAY_ORDER,
   tierMeter,
   usdFine,
 } from './ui/format';
-import { formatMode, routerTone, shortReason } from './ui/presentation';
+import { controlLabel } from './ui/notices';
+import {
+  formatMode,
+  routeLabel,
+  routerTone,
+  shortReason,
+} from './ui/presentation';
 
 export { openRouterInspector } from './ui/inspector';
 
@@ -36,8 +43,11 @@ const getDecisionFlags = (decision: RoutingDecision): string[] => {
   const flags: string[] = [];
   if (decision.reviewOnly) flags.push('review-only');
   if (decision.promptControl) {
-    const { keyword, outcome } = decision.promptControl;
-    flags.push(`${keyword}=${outcome}`);
+    flags.push(
+      `${controlLabel(decision.promptControl)}=${decision.promptControl.outcome}`,
+    );
+    if (decision.promptControl.source === 'keyword-over-queue')
+      flags.push('queued effort superseded');
   }
   if (decision.activity) flags.push(`activity=${decision.activity}`);
   else if (decision.routeCell)
@@ -253,14 +263,18 @@ export const formatGenerationDetail = (
 ): string | undefined => {
   const usage = decision.generation;
   if (!usage) return undefined;
+  const retried = usage.attempts > 1;
   const parts = [
     `Generation: ${usage.transition}`,
-    `input=${usage.inputTokens} output=${usage.outputTokens} cache-read=${usage.cacheReadTokens} cache-write=${usage.cacheWriteTokens}`,
+    `${retried ? 'last attempt: ' : ''}input=${usage.inputTokens} output=${usage.outputTokens} cache-read=${usage.cacheReadTokens} cache-write=${usage.cacheWriteTokens}`,
     `attempts=${usage.attempts}`,
-    `cost ${usdFine(usage.reportedCostUsd)} (catalog)`,
+    `cost ${usdFine(usage.reportedCostUsd)} (catalog${retried ? ', all attempts' : ''})`,
   ];
   if (usage.contextTruncated) parts.push('context truncated');
-  const shadow = usage.shadow;
+  const shadow =
+    usage.attempts === 1 && !hasModelMismatch(decision)
+      ? usage.shadow
+      : undefined;
   parts.push(
     shadow
       ? `same tokens, all read / all new: stay ${shadow.previousModel} ${usdFine(shadow.stayAllReadUsd)} / ${usdFine(shadow.stayAllNewUsd)}, switch ${usdFine(shadow.switchAllReadUsd)} / ${usdFine(shadow.switchAllNewUsd)} (includes output; not predicted savings)`
@@ -284,7 +298,7 @@ export const formatDecision = (decision: RoutingDecision): string => {
   const escalated = decision.escalatedFrom
     ? ` {escalated from ${decision.escalatedFrom}}`
     : '';
-  return `${decision.profile}: ${decision.tier} → ${decision.targetProvider}/${decision.targetModelId} [${decision.thinking}]${flagsStr}${source ? ` (${source})` : ''}${mode}${escalated}${advisor ? ` [${advisor}]` : ''}${switchCost ? ` [${switchCost}]` : ''}${generation ? ` [${generation}]` : ''}`;
+  return `${decision.profile}: ${decision.tier} → ${decisionLabel(decision, true)}${flagsStr}${source ? ` (${source})` : ''}${mode}${escalated}${advisor ? ` [${advisor}]` : ''}${switchCost ? ` [${switchCost}]` : ''}${generation ? ` [${generation}]` : ''}`;
 };
 
 export const formatPinSummary = (
@@ -343,11 +357,7 @@ const routeCore = (
   route: RouterUIRoute,
   statusLine: StatusLineMode | undefined,
 ): string =>
-  `${tierMeter(route.tier)} ${
-    statusLine === 'detailed'
-      ? `${route.provider}/${route.model}`
-      : modelName(route.model)
-  } · ${route.thinking}`;
+  `${tierMeter(route.tier)} ${routeLabel(route, statusLine === 'detailed')}`;
 
 export const updateRouterUIStrip = (
   ctx: ExtensionContext,
@@ -357,7 +367,9 @@ export const updateRouterUIStrip = (
   if (ctx.mode !== 'tui') return;
   const tone = routerTone(snapshot);
   const pending = snapshot.pendingControls;
-  const hasPending = pending !== undefined || snapshot.pendingRoutes === true;
+  const queued = snapshot.runtime?.queuedEffort;
+  const hasPending =
+    pending !== undefined || snapshot.pendingRoutes === true || !!queued;
   const route = snapshot.actual;
   const core = route
     ? routeCore(route, preferences.statusLine)
@@ -369,9 +381,9 @@ export const updateRouterUIStrip = (
   }
   if (!preferences.widgetEnabled) {
     ctx.ui.setWidget('router', undefined);
-    const fault = ['fallback', 'timeout', 'budget', 'failed'].includes(
-      snapshot.lifecycle,
-    );
+    const fault =
+      route?.modelMismatch ||
+      ['fallback', 'timeout', 'budget', 'failed'].includes(snapshot.lifecycle);
     const columns = process.stdout.columns ?? 80;
     ctx.ui.setStatus(
       'router',
@@ -393,8 +405,9 @@ export const updateRouterUIStrip = (
     return;
   }
   ctx.ui.setStatus('router', undefined);
-  const pendingLabel =
-    pending !== undefined
+  const pendingLabel = queued
+    ? `effort ${queued}`
+    : pending !== undefined
       ? pending.pin !== snapshot.controls.pin
         ? `pin ${pending.pin}`
         : 'settings changed'

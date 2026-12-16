@@ -4,6 +4,7 @@ import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import { DEFAULT_MODES, normalizeAdvisorConfig } from '../config';
 import { isThinkingLevel, parseCanonicalModelRef } from '../domain';
 import { repriceTokens } from '../economics';
+import { isCost } from '../economics/tariff';
 import { effectivePolicy, modeBypassFor, modeForProfile } from '../modes';
 import {
   availableRoutePairs,
@@ -43,6 +44,9 @@ import {
   ROUTER_UI_POLICY_CONTROLS,
 } from '../types';
 import { validateRouterUIControls } from './controls';
+import { diagnosticLines, runtimeView } from './diagnostics';
+import { hasModelMismatch } from './format';
+import { retainedGenerations } from './presentation';
 import { routePreferences } from './preview';
 
 const thinkingFields = {
@@ -101,6 +105,7 @@ const routeOf = (decision: RoutingDecision): RouterUIRoute => ({
   tier: decision.tier,
   provider: decision.targetProvider,
   model: decision.targetModelId,
+  modelMismatch: hasModelMismatch(decision),
   thinking: decision.thinking,
 });
 const recommendationOf = (
@@ -118,13 +123,15 @@ const recommendationOf = (
 };
 const historyOf = (decision: RoutingDecision): RouterUIHistoryEntry => {
   const metrics = decision.classification;
+  const actual =
+    !decision.reviewOnly && decision.generation ? routeOf(decision) : undefined;
+  const effort =
+    actual && !actual.modelMismatch ? decision.generation : undefined;
   return {
     reason: decision.reasonCode,
+    failed: decision.isGenerationFailed,
     reviewOnly: decision.reviewOnly,
-    actual:
-      !decision.reviewOnly && decision.generation
-        ? routeOf(decision)
-        : undefined,
+    actual,
     proposed: recommendationOf(decision),
     switchCost: decision.switchCost,
     advice:
@@ -158,14 +165,34 @@ const historyOf = (decision: RoutingDecision): RouterUIHistoryEntry => {
     reuse: decision.reuse,
     generationCostUsd: decision.generation?.reportedCostUsd,
     generationAttempts: decision.generation?.attempts,
-    delegatedThinking: decision.generation?.delegatedThinking,
-    messageThinking: decision.generation?.messageThinking,
+    delegatedThinking: effort?.delegatedThinking,
+    messageThinking: effort?.messageThinking,
     costSource: decision.generation?.costSource,
     inputTokens: decision.generation?.inputTokens,
     outputTokens: decision.generation?.outputTokens,
     cacheReadTokens: decision.generation?.cacheReadTokens,
     cacheWriteTokens: decision.generation?.cacheWriteTokens,
   };
+};
+const profileHistory = (
+  decisions: readonly RoutingDecision[],
+  profile: string,
+): RouterUIHistoryEntry[] => {
+  const history: RouterUIHistoryEntry[] = [];
+  let afterGap = false;
+  for (const decision of decisions) {
+    if (decision.profile !== profile) {
+      if (!decision.reviewOnly) afterGap = true;
+      continue;
+    }
+    const entry = historyOf(decision);
+    if (!entry.reviewOnly) {
+      if (afterGap) entry.afterGap = true;
+      afterGap = false;
+    }
+    history.push(entry);
+  }
+  return history;
 };
 const lifecycleOf = (
   decision: RoutingDecision,
@@ -185,8 +212,8 @@ const lifecycleOf = (
 
 /**
  * The retained replies' token counters priced on the model selected before the
- * router. Only replies with both tokens and a known routed cost count, so both
- * sides of the comparison cover the same replies.
+ * router. Pi costs span all attempts but counters describe only the last one.
+ * Admit a reply to both totals together or to neither.
  */
 const comparisonOf = (
   state: RouterUIRuntimeState,
@@ -202,14 +229,17 @@ const comparisonOf = (
     return undefined;
   }
   const model = state.currentModelRegistry.find(provider, modelId);
-  if (!model) return undefined;
+  if (model?.provider !== provider || model.id !== modelId) return undefined;
   let yourUsd = 0;
   let routedUsd = 0;
   let covered = 0;
-  for (const entry of history.slice(-50)) {
+  for (const entry of retainedGenerations(history)) {
     if (
-      entry.reviewOnly ||
-      entry.generationCostUsd === undefined ||
+      entry.failed ||
+      !entry.actual ||
+      entry.actual.modelMismatch ||
+      entry.generationAttempts !== 1 ||
+      !isCost(entry.generationCostUsd) ||
       entry.inputTokens === undefined ||
       entry.outputTokens === undefined ||
       entry.cacheReadTokens === undefined ||
@@ -299,7 +329,9 @@ export const createRouterUIRuntime = (
           ? 'session'
           : patch[key] !== undefined
             ? 'mode'
-            : 'config',
+            : config.profiles[profile]?.switchPolicy?.[key] !== undefined
+              ? 'profile'
+              : 'config',
       ]),
     ) as Record<RouterUIPolicyControl, RouterUIPolicySource>;
   };
@@ -650,9 +682,7 @@ export const createRouterUIRuntime = (
     if (historySource !== state.debugHistory || historyProfile !== profile) {
       historySource = state.debugHistory;
       historyProfile = profile;
-      history = state.debugHistory
-        .filter((entry) => entry.profile === profile)
-        .map(historyOf);
+      history = profileHistory(state.debugHistory, profile);
     }
     const registry = state.currentModelRegistry;
     const eligible =
@@ -744,6 +774,7 @@ export const createRouterUIRuntime = (
       value: RouterUIControls,
     ) =>
       routePreferences({
+        config,
         profile: candidate,
         find: registry
           ? (provider, id) => registry.find(provider, id)
@@ -849,6 +880,7 @@ export const createRouterUIRuntime = (
     const comparison = comparisonOf(state, history);
     return {
       profile,
+      runtime: runtimeView(state),
       accumulatedCost: state.accumulatedCost,
       ...(comparison ? { comparison } : {}),
       chatModels: catalog.entries,
@@ -894,12 +926,19 @@ export const createRouterUIRuntime = (
         Object.hasOwn(state.pinnedTierByProfile, profile),
         state.thinkingByProfile[profile],
       ),
+      policy: effectivePolicy(config, modeOf(profile).mode, configured),
+      coldCreditCapUsd: configured?.coldCreditCapUsd,
       policySources: policySources(profile),
       controls: controls(profile),
       pendingControls: pendingValue(profile),
       pendingRoutes: routeCells.some((cell) => cell.pending !== undefined),
       eligible,
       activityRouting,
+      genericRoutes: ROUTER_TIERS.map((tier) => ({
+        tier,
+        configured: genericRouteState(profile, tier),
+        preferred: preferred(undefined, tier),
+      })),
       activityCells,
       activityPreset:
         configured?.activityPreset === 'off'
@@ -908,6 +947,7 @@ export const createRouterUIRuntime = (
       routeCells,
       privacy: {
         advisorEnabled: config.advisor?.enabled === true,
+        context: config.advisor?.context && { ...config.advisor.context },
         approvedModels: configured?.advisor?.models ?? [],
         auth: 'unknown',
       },
@@ -925,6 +965,8 @@ export const createRouterUIRuntime = (
       : routeState(profile, activity, tier);
   };
   const adapters: RouterUIAdapters = {
+    diagnostics: (topic) =>
+      diagnosticLines(topic, runtimeView(state), state.debugHistory),
     getSnapshot,
     get signal() {
       return controller.signal;
@@ -1180,7 +1222,12 @@ export const createRouterUIRuntime = (
         actual = routeOf(event.decision);
         lifecycle = lifecycleOf(event.decision, true);
       } else if (event.stage === 'complete' && event.decision) {
-        actual = event.decision.generation ? routeOf(event.decision) : actual;
+        // Only the live completion carries a provider-validated response ID.
+        if (event.decision.generation)
+          actual = {
+            ...routeOf(event.decision),
+            reportedModel: event.decision.generation.reportedModel,
+          };
         lifecycle = lifecycleOf(event.decision, false);
       } else if (event.stage === 'cancelled') lifecycle = 'cancelled';
       else if (event.stage === 'failed') {

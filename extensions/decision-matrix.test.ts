@@ -3,6 +3,7 @@ import type { Api, Context, Model } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { normalizeConfig } from './config';
+import { type EngineInput, selectEngineRoute } from './engine/selection';
 import { prepareRouterRequest } from './provider-request';
 import { createProviderTurnCache } from './provider-turns';
 import { buildRouteMatrix } from './routing';
@@ -388,6 +389,55 @@ beforeAll(async () => {
         }
 });
 
+const engineRows = () => {
+  const inputFor = (
+    modifier: Modifier,
+    outcome: 'medium' | 'none' = 'medium',
+  ) => {
+    const row = required(
+      rows.find(
+        (entry) =>
+          entry.key === 'reference/personal' &&
+          entry.modifier === modifier &&
+          entry.outcome === outcome &&
+          entry.activity === (outcome === 'none' ? '-' : 'uncertain'),
+      ),
+    );
+    return required(row.decisions.balanced.engine).input;
+  };
+  const scores = { micro: 0, low: 2, medium: 2, high: 3 };
+  const rated = (input: EngineInput): EngineInput => ({
+    ...input,
+    candidates: input.candidates.map((c) => ({ ...c, score: scores[c.tier] })),
+  });
+  const plain = inputFor('plain');
+  const fresh = rated(plain);
+  const continuing = {
+    ...fresh,
+    continuing: true,
+    incumbentId: required(
+      fresh.candidates.find((c) => c.tier === 'high' && !c.cell),
+    ).id,
+    dwellRequests: 1,
+  };
+  const cases = [
+    ['No classifier', rated(inputFor('plain', 'none'))],
+    ['Pinned medium', rated(inputFor('pin-medium'))],
+    ['Above soft budget', rated(inputFor('budget'))],
+    ['Unrated', plain],
+    ['Rated, new task', fresh],
+    ['Rated, continuing from high without progress', continuing],
+  ] as const;
+  return cases.map(([label, input]) => {
+    const table = selectEngineRoute(input);
+    const shadow = selectEngineRoute({ ...input, engine: 'shadow' });
+    const auto = selectEngineRoute({ ...input, engine: 'auto' });
+    const tier = (id?: string) =>
+      required(input.candidates.find((c) => c.id === id)).tier;
+    return `| ${label} | ${tier(table.servedId)} | ${tier(shadow.servedId)} | ${tier(required(shadow.shadow).servedId)} | ${tier(auto.proposedId)} | ${tier(auto.servedId)} | ${input.bypass ?? auto.reason} |`;
+  });
+};
+
 const markdown = (): string => {
   const lines = [
     '# Routing decision matrix',
@@ -396,8 +446,23 @@ const markdown = (): string => {
     'run `npx vitest run extensions/decision-matrix.test.ts -u` after a',
     'reviewed routing change.',
     '',
+    '## Engine selection and movement',
+    '',
+    'One-step replays of the balanced `reference/personal` inputs below,',
+    'with generic cells and a medium classifier answer when permitted.',
+    'Except for Unrated, synthetic capability scores are micro 0, low 2,',
+    'medium 2 and high 3. These are test inputs, not model ratings.',
+    'Shadow selects Table and also reports what Auto would select after',
+    'movement checks. Tiers are pre-delegation, not provider outcomes.',
+    '',
+    '| Scenario | Table | Shadow | Shadow prediction | Auto proposal | Auto selection | Auto reason |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
+    ...engineRows(),
+    '',
+    '## Table profiles and modes',
+    '',
     'Each cell is `tier model/effort`, plus the mode lever that changed the',
-    'configured pair. Prices and effort maps are the Pi 1.3.0 catalog.',
+    'configured pair. Prices and effort maps use the fixed test catalog.',
     'Classifier `none` is the no-classifier baseline path. Activities with',
     'the same result share one row.',
     '',
@@ -408,7 +473,7 @@ const markdown = (): string => {
   for (const key of Object.keys(PROFILES) as ProfileKey[]) {
     lines.push(
       '',
-      `## ${key}`,
+      `### ${key}`,
       '',
       '| Modifier | Classifier | Activity | cost | balanced | quality | Reason |',
       '| --- | --- | --- | --- | --- | --- | --- |',
@@ -450,6 +515,18 @@ describe('golden routing decision matrix', () => {
 
   it('matches the reviewed decision table', async () => {
     await expect(markdown()).toMatchFileSnapshot('../docs/decision-matrix.md');
+  });
+
+  it('keeps Shadow on Table and predicts Auto on the same eligible inputs', () => {
+    for (const { decisions } of rows)
+      for (const mode of ROUTER_MODES) {
+        const { input, result } = required(decisions[mode].engine);
+        const shadow = selectEngineRoute({ ...input, engine: 'shadow' });
+        const auto = selectEngineRoute({ ...input, engine: 'auto' });
+        expect(result.engine).toBe('table');
+        expect(shadow.servedId).toBe(result.servedId);
+        expect(required(shadow.shadow).servedId).toBe(auto.servedId);
+      }
   });
 
   it('keeps micro identical in every mode', () => {

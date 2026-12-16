@@ -1,0 +1,11 @@
+{
+  "profiles": {
+    "deepseek": {
+      "activityPreset": "off",
+      "micro": { "model": "deepseek/deepseek-flash", "thinking": "off" },
+      "low": { "model": "deepseek/deepseek-flash", "thinking": "low" },
+      "medium": { "model": "deepseek/deepseek-flash", "thinking": "high" },
+      "high": { "model": "deepseek/deepseek-v4-pro", "thinking": "high" }
+    }
+  }
+}

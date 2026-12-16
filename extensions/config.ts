@@ -20,14 +20,21 @@ import {
 } from './constants';
 import {
   isObjectRecord,
+  isRouterActivity,
   isRouterMode,
   isRouterTier,
   isThinkingLevel,
   parseCanonicalModelRef,
 } from './domain';
+import { isEvidenceDate } from './evidence/capability';
+import { reconcileModelAliases } from './model-metadata';
 import type {
   AdvisorConfig,
   AdvisorProfileConfig,
+  AutoUse,
+  CachePolicy,
+  CapabilityEvidence,
+  CapabilityScore,
   ClassifierContextConfig,
   ConfigLoadResult,
   ModelDefinition,
@@ -151,10 +158,16 @@ export const mergeConfig = (
       }
       continue;
     }
+    warnUnknownProfileKeys(profile, warnings);
     const existing = isObjectRecord(mergedProfiles[name])
       ? mergedProfiles[name]
       : {};
     mergedProfiles[name] = {
+      engine: mergeRawValue(existing.engine, profile.engine),
+      coldCreditCapUsd: mergeRawValue(
+        existing.coldCreditCapUsd,
+        profile.coldCreditCapUsd,
+      ),
       mode: mergeRawValue(existing.mode, profile.mode),
       effortPolicy: mergeRawValue(existing.effortPolicy, profile.effortPolicy),
       switchPolicy: mergeRawValue(existing.switchPolicy, profile.switchPolicy),
@@ -205,6 +218,144 @@ export const mergeConfig = (
     rules: override.rules ?? base.rules,
     profiles: mergedProfiles,
     models: Object.keys(mergedModels).length > 0 ? mergedModels : undefined,
+  };
+};
+
+const bounded = (value: unknown, min: number, max: number): value is number =>
+  typeof value === 'number' &&
+  Number.isFinite(value) &&
+  value >= min &&
+  value <= max;
+
+const boundedInteger = (value: unknown, min: number, max: number): boolean =>
+  bounded(value, min, max) && Number.isSafeInteger(value);
+
+const isCachePolicy = (value: unknown): value is CachePolicy =>
+  isObjectRecord(value) &&
+  Object.keys(value).every((key) =>
+    ['mode', 'lifetimeMs', 'lookbackRequests'].includes(key),
+  ) &&
+  (value.mode === 'explicit' ||
+    value.mode === 'automatic' ||
+    value.mode === 'disabled' ||
+    value.mode === 'unknown') &&
+  (value.lifetimeMs === undefined ||
+    boundedInteger(value.lifetimeMs, 1, 365 * 86_400_000)) &&
+  (value.lookbackRequests === undefined ||
+    boundedInteger(value.lookbackRequests, 0, 10_000));
+
+const isCapabilityScore = (value: unknown): value is CapabilityScore =>
+  bounded(value, 0, 3) ||
+  (isObjectRecord(value) &&
+    Object.keys(value).length > 0 &&
+    Object.entries(value).every(
+      ([activity, score]) =>
+        (activity === 'default' || isRouterActivity(activity)) &&
+        bounded(score, 0, 3),
+    ));
+
+const isCapabilityEvidence = (value: unknown): value is CapabilityEvidence =>
+  isObjectRecord(value) &&
+  Object.keys(value).every((key) =>
+    ['score', 'outputScale', 'source', 'date', 'confidence'].includes(key),
+  ) &&
+  isCapabilityScore(value.score) &&
+  (value.outputScale === undefined ||
+    (bounded(value.outputScale, 0, 100) && value.outputScale > 0)) &&
+  (value.source === 'user' ||
+    value.source === 'local' ||
+    value.source === 'benchmark') &&
+  isEvidenceDate(value.date) &&
+  bounded(value.confidence, 0, 1);
+
+const normalizeMetadataMap = <K extends string, V>(
+  raw: unknown,
+  keyValid: (key: string) => key is K,
+  valueValid: (value: unknown) => value is V,
+  field: string,
+  warnings: string[],
+): Partial<Record<K, V>> | undefined => {
+  if (raw === undefined) return undefined;
+  const result: Partial<Record<K, V>> = {};
+  let invalid = !isObjectRecord(raw);
+  if (isObjectRecord(raw)) {
+    for (const [key, value] of Object.entries(raw)) {
+      if (keyValid(key) && valueValid(value)) result[key] = value;
+      else invalid = true;
+    }
+  }
+  if (invalid) warnings.push(`Ignored invalid model ${field} entries.`);
+  return Object.keys(result).length ? result : undefined;
+};
+
+const MODEL_KEYS = [
+  'model',
+  'quotaGroup',
+  'effortCacheSharing',
+  'contextWindow',
+  'maxTokens',
+  'reasoning',
+  'thinkingLevels',
+  'cache',
+  'billing',
+  'requiresOwnHistory',
+  'autoUse',
+  'capability',
+  'evidence',
+];
+
+const normalizeModelMetadata = (
+  entry: Record<string, unknown>,
+  warnings: string[],
+): Partial<ModelDefinition> => {
+  if (Object.keys(entry).some((key) => !MODEL_KEYS.includes(key)))
+    warnings.push('Ignored unknown model definition keys.');
+  const metadata: Partial<ModelDefinition> = {};
+  if (entry.cache !== undefined) {
+    if (isCachePolicy(entry.cache)) metadata.cache = entry.cache;
+    else warnings.push('Ignored invalid model cache policy.');
+  }
+  if (entry.billing !== undefined) {
+    if (
+      entry.billing === 'plan' ||
+      entry.billing === 'credits' ||
+      entry.billing === 'unknown'
+    )
+      metadata.billing = entry.billing;
+    else warnings.push('Ignored invalid model billing.');
+  }
+  if (entry.requiresOwnHistory !== undefined) {
+    if (typeof entry.requiresOwnHistory === 'boolean')
+      metadata.requiresOwnHistory = entry.requiresOwnHistory;
+    else warnings.push('Ignored invalid model requiresOwnHistory.');
+  }
+  const autoUse = normalizeMetadataMap(
+    entry.autoUse,
+    isRouterMode,
+    (value): value is AutoUse =>
+      value === 'normal' || value === 'recovery-only' || value === 'excluded',
+    'autoUse',
+    warnings,
+  );
+  const capability = normalizeMetadataMap(
+    entry.capability,
+    isThinkingLevel,
+    isCapabilityScore,
+    'capability',
+    warnings,
+  );
+  const evidence = normalizeMetadataMap(
+    entry.evidence,
+    isThinkingLevel,
+    isCapabilityEvidence,
+    'evidence',
+    warnings,
+  );
+  return {
+    ...metadata,
+    ...(autoUse ? { autoUse } : {}),
+    ...(capability ? { capability } : {}),
+    ...(evidence ? { evidence } : {}),
   };
 };
 
@@ -305,6 +456,7 @@ export const normalizeModelsMap = (
 
     result[alias] = {
       model,
+      ...normalizeModelMetadata(entry, warnings),
       ...(quotaGroup ? { quotaGroup } : {}),
       effortCacheSharing,
       contextWindow,
@@ -314,6 +466,7 @@ export const normalizeModelsMap = (
     };
   }
 
+  reconcileModelAliases(result, warnings);
   return result;
 };
 
@@ -889,6 +1042,25 @@ const PROJECT_PROFILE_KEYS = [
   'activities',
   'baselineTier',
 ];
+const PROFILE_KEYS = [
+  ...PROJECT_PROFILE_KEYS,
+  'mode',
+  'activityPreset',
+  'advisor',
+  'engine',
+  'coldCreditCapUsd',
+  'switchPolicy',
+  'effortPolicy',
+  'notificationTypes',
+];
+
+const warnUnknownProfileKeys = (
+  profile: Record<string, unknown>,
+  warnings: string[],
+): void => {
+  if (Object.keys(profile).some((key) => !PROFILE_KEYS.includes(key)))
+    warnings.push('Ignored unknown profile keys.');
+};
 
 /**
  * A repository controls its project file, so it may only choose among routes,
@@ -961,14 +1133,9 @@ const normalizeModes = (
         !isObjectRecord(entry.policy)
       )
         return false;
-      const policy = { ...result[name].policy, ...entry.policy };
-      const policyWarnings: string[] = [];
-      normalizeSwitchPolicy(
-        { ...DEFAULT_SWITCH_POLICY, ...policy },
-        policyWarnings,
-      );
-      if (policyWarnings.length) return false;
-      result[name] = { policy: policy as Partial<RouterSwitchPolicy> };
+      const patch = normalizePolicyPatch(entry.policy);
+      if (!patch) return false;
+      result[name] = { policy: { ...result[name].policy, ...patch } };
       return true;
     });
   if (valid) return result;
@@ -983,64 +1150,47 @@ export const DEFAULT_SWITCH_POLICY: Readonly<RouterSwitchPolicy> = {
   escalationHoldTurns: 2,
 };
 
+const policyValidators: Record<
+  keyof RouterSwitchPolicy,
+  (value: unknown) => boolean
+> = {
+  horizonRequests: (value) => boundedInteger(value, 1, 20),
+  costSensitivity: (value) => bounded(value, 0, 1),
+  strongAdviceConfidence: (value) => bounded(value, 0, 1),
+  escalationHoldTurns: (value) => boundedInteger(value, 0, 20),
+  stability: (value) => typeof value === 'boolean',
+  minDwellRequests: (value) => boundedInteger(value, 0, 1000),
+  upgradeVotes: (value) => boundedInteger(value, 1, 100),
+  downgradeVotes: (value) => boundedInteger(value, 1, 100),
+  downgradeMass: (value) => bounded(value, 0, 1),
+  returnRule: (value) =>
+    value === 'off' || value === 'shadow' || value === 'apply',
+};
+
+// Patches never fill in missing values: explicit zero/false must beat lower layers.
+const normalizePolicyPatch = (
+  raw: unknown,
+): Partial<RouterSwitchPolicy> | undefined => {
+  if (!isObjectRecord(raw)) return undefined;
+  for (const [key, value] of Object.entries(raw)) {
+    if (
+      !Object.hasOwn(policyValidators, key) ||
+      (value !== undefined &&
+        !policyValidators[key as keyof RouterSwitchPolicy](value))
+    )
+      return undefined;
+  }
+  return declaredFields(raw);
+};
+
 const normalizeSwitchPolicy = (
   raw: unknown,
   warnings: string[],
 ): RouterSwitchPolicy => {
-  const rawSwitchPolicy = isObjectRecord(raw) ? raw : {};
-  const horizonRequests =
-    rawSwitchPolicy.horizonRequests === undefined
-      ? 5
-      : typeof rawSwitchPolicy.horizonRequests === 'number'
-        ? rawSwitchPolicy.horizonRequests
-        : Number.NaN;
-  const costSensitivity =
-    rawSwitchPolicy.costSensitivity === undefined
-      ? 0.5
-      : typeof rawSwitchPolicy.costSensitivity === 'number'
-        ? rawSwitchPolicy.costSensitivity
-        : Number.NaN;
-  const strongAdviceConfidence =
-    rawSwitchPolicy.strongAdviceConfidence === undefined
-      ? 0.9
-      : typeof rawSwitchPolicy.strongAdviceConfidence === 'number'
-        ? rawSwitchPolicy.strongAdviceConfidence
-        : Number.NaN;
-  const escalationHoldTurns =
-    rawSwitchPolicy.escalationHoldTurns === undefined
-      ? DEFAULT_SWITCH_POLICY.escalationHoldTurns
-      : typeof rawSwitchPolicy.escalationHoldTurns === 'number'
-        ? rawSwitchPolicy.escalationHoldTurns
-        : Number.NaN;
-  const validSwitchPolicy =
-    (raw === undefined || isObjectRecord(raw)) &&
-    Object.keys(rawSwitchPolicy).every((key) =>
-      Object.hasOwn(DEFAULT_SWITCH_POLICY, key),
-    ) &&
-    Number.isSafeInteger(escalationHoldTurns) &&
-    escalationHoldTurns >= 0 &&
-    escalationHoldTurns <= 20 &&
-    Number.isSafeInteger(horizonRequests) &&
-    horizonRequests >= 1 &&
-    horizonRequests <= 20 &&
-    Number.isFinite(costSensitivity) &&
-    costSensitivity >= 0 &&
-    costSensitivity <= 1 &&
-    Number.isFinite(strongAdviceConfidence) &&
-    strongAdviceConfidence >= 0 &&
-    strongAdviceConfidence <= 1;
-  if (raw !== undefined && !validSwitchPolicy)
+  const patch = normalizePolicyPatch(raw);
+  if (raw !== undefined && !patch)
     warnings.push('Invalid switchPolicy; using defaults.');
-  const effectiveSwitchPolicy = validSwitchPolicy
-    ? {
-        horizonRequests,
-        costSensitivity,
-        strongAdviceConfidence,
-        escalationHoldTurns,
-      }
-    : { ...DEFAULT_SWITCH_POLICY };
-
-  return effectiveSwitchPolicy;
+  return { ...DEFAULT_SWITCH_POLICY, ...patch };
 };
 
 const normalizeProfileActivities = (
@@ -1166,6 +1316,39 @@ const normalizeProfileAdvisor = (
   return advisor;
 };
 
+const normalizeProfilePolicy = (
+  raw: Record<string, unknown>,
+  warnings: string[],
+): Pick<RouterProfile, 'engine' | 'coldCreditCapUsd' | 'switchPolicy'> => {
+  const policy: Pick<
+    RouterProfile,
+    'engine' | 'coldCreditCapUsd' | 'switchPolicy'
+  > = {};
+  if (raw.engine !== undefined) {
+    if (
+      raw.engine === 'table' ||
+      raw.engine === 'shadow' ||
+      raw.engine === 'auto'
+    )
+      policy.engine = raw.engine;
+    else
+      warnings.push(
+        'Ignored invalid profile engine. Use table, shadow or auto.',
+      );
+  }
+  if (raw.coldCreditCapUsd !== undefined) {
+    if (bounded(raw.coldCreditCapUsd, 0, 1_000_000))
+      policy.coldCreditCapUsd = raw.coldCreditCapUsd;
+    else warnings.push('Ignored invalid profile coldCreditCapUsd.');
+  }
+  if (raw.switchPolicy !== undefined) {
+    const patch = normalizePolicyPatch(raw.switchPolicy);
+    if (patch) policy.switchPolicy = patch;
+    else warnings.push('Invalid switchPolicy; using defaults.');
+  }
+  return policy;
+};
+
 const normalizeEffortPolicy = (
   raw: unknown,
   name: string,
@@ -1195,6 +1378,7 @@ export const normalizeConfig = (raw: RawRouterConfig): ConfigLoadResult => {
       continue;
     }
     const profileRecord = isObjectRecord(profile) ? profile : {};
+    warnUnknownProfileKeys(profileRecord, warnings);
     const high = withUserModeRoutes(
       normalizeTierConfig(
         profileRecord.high,
@@ -1294,24 +1478,6 @@ export const normalizeConfig = (raw: RawRouterConfig): ConfigLoadResult => {
       profileRecord,
       normalizedModels,
     );
-    let switchPolicy: Partial<RouterSwitchPolicy> | undefined;
-    if (profileRecord.switchPolicy !== undefined) {
-      const count = warnings.length;
-      const policy = normalizeSwitchPolicy(
-        profileRecord.switchPolicy,
-        warnings,
-      );
-      if (
-        isObjectRecord(profileRecord.switchPolicy) &&
-        warnings.length === count
-      )
-        switchPolicy = Object.fromEntries(
-          Object.keys(profileRecord.switchPolicy).map((key) => [
-            key,
-            policy[key as keyof RouterSwitchPolicy],
-          ]),
-        );
-    }
     let notificationTypes: string[] | undefined;
     if (profileRecord.notificationTypes !== undefined) {
       if (
@@ -1331,7 +1497,7 @@ export const normalizeConfig = (raw: RawRouterConfig): ConfigLoadResult => {
     }
     normalizedProfiles[name] = {
       ...normalizeEffortPolicy(profileRecord.effortPolicy, name, warnings),
-      ...(switchPolicy ? { switchPolicy } : {}),
+      ...normalizeProfilePolicy(profileRecord, warnings),
       ...(notificationTypes ? { notificationTypes } : {}),
       ...(isRouterMode(profileRecord.mode) ? { mode: profileRecord.mode } : {}),
       ...(baselineTier ? { baselineTier } : {}),

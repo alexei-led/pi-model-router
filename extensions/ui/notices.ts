@@ -1,5 +1,5 @@
-import type { RouterTier, RoutingDecision } from '../types';
-import { modelName, TIER_DISPLAY_ORDER } from './format';
+import type { PromptControl, RouterTier, RoutingDecision } from '../types';
+import { decisionLabel, TIER_DISPLAY_ORDER } from './format';
 
 export const thinkingUnchanged = (level: string): string =>
   `Router thinking unchanged: '${level}' leaves no eligible route.`;
@@ -59,7 +59,28 @@ export const modelChangeNotice = (
     sameModel(previous, next)
   )
     return undefined;
-  const label = (decision: RoutingDecision) =>
-    `${modelName(decision.targetModelId)} · ${decision.thinking}`;
-  return `Model changed: ${label(previous)} → ${label(next)} · ${decisionReason(next, previous)}`;
+  return `Model changed: ${decisionLabel(previous)} → ${decisionLabel(next)} · ${decisionReason(next, previous)}`;
+};
+
+export const PROMPT_CONTROL_LABELS = {
+  applied: 'one-turn control',
+  'no-eligible-tier': 'no eligible tier in that direction',
+  'no-supported-effort': 'no supported effort in that direction',
+  'effort-override': 'session effort override wins',
+  pinned: 'pin wins',
+  budget: 'soft budget wins',
+  safeguard: 'route safeguard wins',
+} as const;
+
+export const controlLabel = (control: PromptControl) =>
+  control.source === 'queue'
+    ? `effort ${control.keyword === 'morethink' ? 'up' : 'down'}`
+    : control.keyword;
+
+export const queuedEffortNotice = (control: PromptControl | undefined) => {
+  if (control?.source === 'keyword-over-queue')
+    return `Queued effort skipped: explicit ${control.keyword} takes precedence.`;
+  if (control?.source === 'queue' && control.outcome !== 'applied')
+    return `Queued effort skipped: ${PROMPT_CONTROL_LABELS[control.outcome]}.`;
+  return;
 };

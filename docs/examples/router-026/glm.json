@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "glm": {
+      "activityPreset": "off",
+      "low": { "model": "zai/glm-5.3-flash", "thinking": "low" },
+      "medium": { "model": "zai/glm-5.4", "thinking": "high" },
+      "high": { "model": "zai/glm-5.4", "thinking": "max" }
+    }
+  }
+}

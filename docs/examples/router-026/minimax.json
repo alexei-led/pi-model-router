@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "minimax": {
+      "activityPreset": "off",
+      "low": { "model": "minimax/MiniMax-M3.1-Flash", "thinking": "low" },
+      "medium": { "model": "minimax/MiniMax-M4", "thinking": "medium" },
+      "high": { "model": "minimax/MiniMax-M4", "thinking": "high" }
+    }
+  }
+}

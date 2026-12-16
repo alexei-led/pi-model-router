@@ -5,11 +5,13 @@ import {
 import { streamSimple as streamAnthropic } from '@earendil-works/pi-ai/api/anthropic-messages';
 import { afterEach, expect, it, vi } from 'vitest';
 import { normalizeConfig } from './config';
+import { aggregateDecisions } from './observability/stats';
 import {
   createProviderHolds,
   observeDelegateFailure,
 } from './provider-failover';
-import { consume, events, message, model } from './test/fixtures';
+import { snapshotDecision } from './state';
+import { consume, events, message, model, required } from './test/fixtures';
 import { setup, userContext } from './test/provider-harness';
 
 const fixture = () => {
@@ -78,6 +80,186 @@ it('uses an independent fallback until the shared Claude window resets', async (
   expect(s.calls()).toEqual(['opus', 'sol', 'sol']);
   vi.setSystemTime(reset);
   expect((await s.result(3)).result.model).toBe('opus');
+});
+
+it('counts only quota exclusions, observes the actual fallback and exposes detached unexpired holds', async () => {
+  const now = clock();
+  const s = fixture();
+  required(s.state.currentConfig.models).alternate = {
+    model: 'openai-work/sol',
+    billing: 'credits',
+  };
+  s.state.thinkingByProfile.balanced = { medium: 'low' };
+  s.delegate.mockReturnValueOnce(
+    events(
+      rejected('429 {"code":"subscription_sharing_usage_limit_exceeded"}'),
+    ),
+  );
+  await s.result(1);
+  const first = snapshotDecision(required(s.state.lastDecision));
+  expect(first.generation).toMatchObject({
+    billing: 'credits',
+    quotaHeld: true,
+    effortOverride: true,
+    attempts: 2,
+  });
+  expect(first.observation?.selectionMatched).toBe(false);
+  const holds = required(s.state.getActiveHolds);
+  expect(holds()).toMatchObject([
+    { kind: 'quota', scope: 'Shared quota', scopeType: 'shared' },
+  ]);
+  required(holds()[0]).until = 0;
+  delete s.state.thinkingByProfile.balanced;
+  await s.result(2);
+  const second = snapshotDecision(required(s.state.lastDecision));
+  expect(second.generation).toMatchObject({
+    billing: 'credits',
+    quotaHeld: true,
+    effortOverride: false,
+    attempts: 1,
+  });
+  expect(second.observation?.selectionMatched).toBe(true);
+  vi.setSystemTime(now + 15 * 60_000);
+  expect(holds()).toEqual([]);
+  s.delegate.mockReturnValueOnce(events(rejected('503 busy')));
+  await s.result(3);
+  await s.result(4);
+  const last = snapshotDecision(required(s.state.lastDecision));
+  expect(holds()).toMatchObject([
+    { kind: 'capacity', scope: 'claude-work/opus', scopeType: 'model' },
+  ]);
+  expect(last.generation?.quotaHeld).toBe(false);
+  expect(s.calls()).toEqual(['opus', 'sol', 'sol', 'opus', 'sonnet', 'sonnet']);
+  expect(aggregateDecisions([first, second, last])).toMatchObject({
+    quota: { observed: 3, held: 2 },
+    generation: {
+      byBilling: [
+        { key: 'unknown', known: 2 },
+        { key: 'credits', known: 1 },
+      ],
+    },
+    overrides: { effortObserved: 3, effort: 1 },
+  });
+});
+
+const conflictingAliases = (reverse: boolean) => {
+  const primary = {
+    opus: { model: 'claude-work/opus', quotaGroup: 'private-X' },
+  };
+  const alternate = {
+    alias: { model: 'claude-work/opus', quotaGroup: 'private-Y' },
+  };
+  return {
+    ...(reverse ? { ...alternate, ...primary } : { ...primary, ...alternate }),
+    omitted: { model: 'claude-work/opus' },
+    sonnet: { model: 'claude-work/sonnet', quotaGroup: 'private-X' },
+    sol: { model: 'openai-work/sol', quotaGroup: 'private-Y' },
+    'claude-work/opus': { model: 'valar/deepseek', quotaGroup: 'private-Z' },
+  };
+};
+
+it.each([false, true])(
+  'skips both declared quota peers but not an independent fallback until expiry (reverse: %s)',
+  async (reverse) => {
+    const now = clock();
+    const s = fixture();
+    const { config, warnings } = normalizeConfig({
+      models: conflictingAliases(reverse),
+      profiles: {
+        balanced: {
+          medium: {
+            model: 'omitted',
+            fallbacks: ['sonnet', 'openai-work/sol', 'valar/deepseek'],
+          },
+        },
+      },
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings.join()).not.toMatch(/private-|opus|alias\b/);
+    s.state.currentConfig = config;
+    s.delegate.mockReturnValueOnce(
+      events(
+        rejected('429 {"code":"subscription_sharing_usage_limit_exceeded"}'),
+      ),
+    );
+    expect((await s.result(1)).result.model).toBe('deepseek');
+    expect((await s.result(2)).result.model).toBe('deepseek');
+    vi.setSystemTime(now + 15 * 60_000);
+    expect((await s.result(3)).result.model).toBe('opus');
+    expect(s.calls()).toEqual(['opus', 'deepseek', 'deepseek', 'opus']);
+  },
+);
+
+it.each(['direct', 'normalized', 'reloaded'] as const)(
+  'checks every exact-model membership and clears only expired streaks on success (%s)',
+  (source) => {
+    const raw = { models: conflictingAliases(false), profiles: {} };
+    const normalized = normalizeConfig(raw).config;
+    const config =
+      source === 'direct'
+        ? raw
+        : source === 'normalized'
+          ? normalized
+          : normalizeConfig(JSON.parse(JSON.stringify(normalized))).config;
+    let now = 1_000_000;
+    const holds = createProviderHolds(() => now);
+    const quota = { kind: 'quota', shared: true } as const;
+    const first = now + 15 * 60_000;
+    holds.record(config, 'opus', { kind: 'capacity' });
+    expect(holds.lookup(config, 'alias')?.kind).toBe('capacity');
+    expect(holds.lookup(config, 'sonnet')).toBeUndefined();
+    expect(holds.lookup(config, 'sol')).toBeUndefined();
+    holds.record(config, 'claude-work/sonnet', quota);
+    expect(holds.lookup(config, 'alias')?.until).toBe(first);
+    expect(holds.lookup(config, 'openai-work/sol')).toBeUndefined();
+    now += 1000;
+    holds.record(config, 'openai-work/sol', quota);
+    expect(holds.lookup(config, 'claude-work/opus')?.until).toBe(first + 1000);
+    now = first;
+    holds.success('omitted', now, config);
+    expect(holds.lookup(config, 'opus')?.until).toBe(first + 1000);
+    now += 1000;
+    expect(holds.lookup(config, 'alias')).toBeUndefined();
+    expect(holds.record(config, 'alias', quota)?.until).toBe(now + 30 * 60_000);
+    expect(holds.lookup(config, 'sonnet')?.until).toBe(now + 15 * 60_000);
+    expect(holds.lookup(config, 'sol')?.until).toBe(now + 30 * 60_000);
+    expect(holds.lookup(config, 'valar/deepseek')).toBeUndefined();
+    now += 30 * 60_000;
+    holds.success('claude-work/opus', now, config);
+    expect(holds.record(config, 'omitted', quota)?.until).toBe(
+      now + 15 * 60_000,
+    );
+  },
+);
+
+it('holds only validated group declarations and keeps a longer model cooldown separate', () => {
+  const { config, warnings } = normalizeConfig({
+    models: {
+      ...conflictingAliases(false),
+      'private-invalid': {
+        model: 'claude-work/opus',
+        quotaGroup: 'private-Z ',
+        quotaGroups: ['private-Z'],
+      },
+    },
+  });
+  expect(warnings.join()).not.toMatch(/private-|opus/);
+  let now = 1_000_000;
+  const holds = createProviderHolds(() => now);
+  const hold = holds.record(config, 'alias', {
+    kind: 'billing',
+    shared: true,
+    retryAt: now + 5000,
+  });
+  expect(hold?.scope).not.toMatch(/private-|opus|alias/);
+  holds.record(config, 'opus', { kind: 'capacity' });
+  expect(holds.lookup(config, 'sonnet')?.kind).toBe('billing');
+  expect(holds.lookup(config, 'sol')?.kind).toBe('billing');
+  expect(holds.lookup(config, 'valar/deepseek')).toBeUndefined();
+  now += 5000;
+  expect(holds.lookup(config, 'sonnet')).toBeUndefined();
+  expect(holds.lookup(config, 'sol')).toBeUndefined();
+  expect(holds.lookup(config, 'omitted')?.kind).toBe('capacity');
 });
 
 it('treats an ambiguous 429 as a target hold even when models share a quota group', async () => {
@@ -300,4 +482,160 @@ it('uses the final provider if the independent first backup is also unavailable'
   expect((await s.result(3)).result.model).toBe('sonnet');
   vi.setSystemTime(now + 300_000);
   expect((await s.result(4)).result.model).toBe('opus');
+});
+
+it('backs off confirmed shared quota failures and clears only on a matching post-expiry success', () => {
+  const config = fixture().state.currentConfig;
+  let now = 1_000_000;
+  const holds = createProviderHolds(() => now);
+  const opus = 'claude-work/opus';
+  const sonnet = 'claude-work/sonnet';
+  const quota = observeDelegateFailure('openai-responses', {}).classify(
+    '429 {"code":"subscription_sharing_usage_limit_exceeded"}',
+  );
+  const record = () => holds.record(config, opus, quota);
+  for (const minutes of [15, 30, 60, 120, 120]) {
+    const end = now + minutes * 60_000;
+    expect(record()).toMatchObject({
+      kind: 'quota',
+      scope: 'Shared quota',
+      until: end,
+      resetKnown: false,
+    });
+    expect(holds.lookup(config, sonnet)?.until).toBe(end);
+    expect(holds.lookup(config, 'openai-work/sol')).toBeUndefined();
+    holds.success(sonnet, now, config);
+    now = end;
+    expect(holds.lookup(config, opus)).toBeUndefined();
+  }
+  holds.success(sonnet, now, config);
+  expect(record()?.until).toBe(now + 15 * 60_000);
+});
+
+it('never counts a substituted answer as a successful quota recovery', async () => {
+  const now = clock();
+  const s = fixture();
+  const quota = () =>
+    events(
+      rejected('429 {"type":"subscription_sharing_usage_limit_exceeded"}'),
+    );
+  s.delegate.mockReturnValueOnce(quota());
+  await s.result(1);
+  vi.setSystemTime(now + 15 * 60_000);
+  s.delegate.mockReturnValueOnce(
+    events({
+      type: 'done',
+      reason: 'stop',
+      message: message({
+        provider: 'claude-work',
+        model: 'opus',
+        responseModel: 'sonnet',
+      }),
+    }),
+  );
+  await s.result(2);
+  s.delegate.mockReturnValueOnce(quota());
+  await s.result(3);
+  vi.setSystemTime(now + 30 * 60_000);
+  await s.result(4);
+  vi.setSystemTime(now + 45 * 60_000);
+  await s.result(5);
+  expect(s.calls()).toEqual([
+    'opus',
+    'sol',
+    'opus',
+    'opus',
+    'sol',
+    'sol',
+    'opus',
+  ]);
+});
+
+it.each([
+  '0',
+  'not a date',
+  '99999999999',
+  'Thu, 03 Dec 2026 10:00:00 GMT trailing',
+  '90',
+])(
+  'requires credible timing to expire hard billing holds: %s',
+  async (retryAfter) => {
+    let time = Date.UTC(2026, 10, 19, 12);
+    const now = () => time;
+    const config = fixture().state.currentConfig;
+    const holds = createProviderHolds(now);
+    const evidence = observeDelegateFailure('openai-responses', {}, now);
+    await evidence.options.onResponse?.(
+      { status: 402, headers: { 'Retry-After': retryAfter } },
+      model(),
+    );
+    const hold = holds.record(
+      config,
+      'claude-work/opus',
+      evidence.classify('{"code":"credit_balance_too_low"}'),
+    );
+    const timed = retryAfter === '90';
+    expect(hold).toMatchObject({
+      kind: 'billing',
+      resetKnown: timed,
+      until: timed ? time + 90_000 : Infinity,
+    });
+    time += 90_000;
+    expect(holds.lookup(config, 'claude-work/sonnet')?.kind).toBe(
+      timed ? undefined : 'billing',
+    );
+  },
+);
+
+it('auth rejection wins over conflicting shared plan headers', async () => {
+  const s = fixture();
+  s.delegate.mockImplementationOnce((target, _context, options) => {
+    void options?.onResponse?.(
+      {
+        status: 429,
+        headers: {
+          'anthropic-ratelimit-unified-status': 'rejected',
+          'anthropic-ratelimit-unified-representative-claim': 'five_hour',
+        },
+      },
+      target,
+    );
+    return events(rejected('{"type":"authentication_error"}'));
+  });
+  expect((await s.result(1)).result.stopReason).toBe('error');
+  await s.result(2);
+  expect(s.calls()).toEqual(['opus', 'opus']);
+});
+
+it('does not start a hold or replay on a thrown abort after limit headers', async () => {
+  const s = fixture();
+  s.delegate.mockImplementationOnce((target, _context, options) => {
+    void options?.onResponse?.(
+      { status: 429, headers: { 'retry-after': '90' } },
+      target,
+    );
+    throw new DOMException('cancelled', 'AbortError');
+  });
+  expect((await s.result(1)).result.stopReason).toBe('aborted');
+  await s.result(2);
+  expect(s.calls()).toEqual(['opus', 'opus']);
+});
+
+it('does not replay if an adapter emits completed text without prior deltas', async () => {
+  const s = fixture();
+  s.delegate.mockReturnValueOnce(
+    events(
+      {
+        type: 'text_end',
+        contentIndex: 0,
+        content: 'partial',
+        partial: message(),
+      },
+      rejected('429 overloaded'),
+    ),
+  );
+  const { result } = await s.result(1);
+  expect(isRetryableAssistantError(result)).toBe(false);
+  expect(result.stopReason).toBe('error');
+  expect(s.calls()).toEqual(['opus']);
 });

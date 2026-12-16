@@ -10,9 +10,10 @@ import {
   type SimpleStreamOptions,
 } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { extractTextFromContent } from './context';
+import { extractTextFromContent, responseModelDiffers } from './context';
 import { isThinkingLevel, parseCanonicalModelRef } from './domain';
 import { observeGeneration, repriceTokens } from './economics';
+import { modelMetadata } from './model-metadata';
 import {
   describeHold,
   observeDelegateFailure,
@@ -20,8 +21,8 @@ import {
 } from './provider-failover';
 import type { PreparedRouterRequest } from './provider-request';
 import type { ProviderTurnCache } from './provider-turns';
-import { currentPlanPairs, routeContextWindow } from './routing';
-import type { RouterRequestObservation } from './types';
+import { currentPlanPairs, routeContextWindow, routeThinking } from './routing';
+import type { Billing, RouterRequestObservation } from './types';
 
 type GenerationRegistry = Pick<
   ExtensionContext['modelRegistry'],
@@ -59,13 +60,14 @@ export type GenerationOutcome =
   | {
       status: 'failed';
       error: unknown;
-      exhausted: boolean;
+      controlFailure: 'request' | 'exhausted' | undefined;
       generationSucceeded: false;
       generationAborted: boolean;
       partialMessage?: AssistantMessage;
     };
 
 interface AttemptState {
+  modelMismatch: boolean;
   contentReceived: boolean;
   usageReceived: boolean;
   terminalReceived: boolean;
@@ -80,6 +82,8 @@ interface DelegateAttemptInput {
   input: GenerationInput;
   target: { provider: string; modelId: string };
   targetModel: Model<Api>;
+  billing: Billing | undefined;
+  effortOverride: boolean;
   modelRef: string;
   index: number;
   routedTargetLabel: string;
@@ -99,6 +103,10 @@ interface AttemptEventProgress {
   terminal: boolean;
   error?: Error;
 }
+
+export const isProviderAbort = (error: unknown, signal?: AbortSignal) =>
+  signal?.aborted === true ||
+  (error instanceof Error && error.name === 'AbortError');
 
 const estimateTokens = (text: string): number => Math.ceil(text.length / 3);
 
@@ -189,6 +197,32 @@ const updateDecisionForTarget = (
     decision.reasonCode = 'fallback';
 };
 
+// A response ID is display evidence only. It must never become a route or a
+// cache key, even if Pi also has that model in its catalog.
+const registeredResponseId = (
+  message: AssistantMessage,
+  target: Model<Api>,
+  registry: GenerationRegistry,
+): string | undefined => {
+  const id = message.responseModel;
+  if (
+    message.provider !== target.provider ||
+    typeof id !== 'string' ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$/.test(id)
+  )
+    return undefined;
+  if (id === target.id) return target.id;
+  try {
+    const registered = registry.find(target.provider, id);
+    return registered?.provider === target.provider && registered.id === id
+      ? registered.id
+      : undefined;
+  } catch {
+    // A lookup for attribution cannot turn a completed response into a retry.
+    return undefined;
+  }
+};
+
 const processAttemptEvent = (
   attempt: DelegateAttemptInput,
   state: AttemptState,
@@ -203,8 +237,12 @@ const processAttemptEvent = (
 
   if (event.type === 'done' || event.type === 'error') {
     state.usageReceived = true;
-    const usage =
-      event.type === 'done' ? event.message.usage : event.error.usage;
+    const message = event.type === 'done' ? event.message : event.error;
+    state.modelMismatch =
+      message.provider !== target.provider ||
+      message.model !== target.modelId ||
+      responseModelDiffers(message);
+    const { usage } = message;
     const cost = estimateCost(state, usage, targetModel);
     if (cost !== undefined) input.onCost(cost);
     updateDecisionForTarget(
@@ -233,16 +271,29 @@ const processAttemptEvent = (
       reportedCostUsd: state.reportedCostUsd,
     });
     if (decision.generation) {
-      decision.generation.delegatedThinking = attempt.thinking;
-      const reported =
-        event.type === 'done'
-          ? event.message.thinkingLevel
-          : event.error.thinkingLevel;
-      if (isThinkingLevel(reported))
-        decision.generation.messageThinking = reported;
+      decision.generation.billing = attempt.billing;
+      decision.generation.quotaHeld = request.quotaHeld;
+      decision.generation.effortOverride = attempt.effortOverride;
+      const reported = registeredResponseId(
+        message,
+        targetModel,
+        input.registry,
+      );
+      if (reported !== undefined) decision.generation.reportedModel = reported;
+      if (state.modelMismatch) decision.generation.modelMismatch = true;
+      else {
+        decision.generation.delegatedThinking = attempt.thinking;
+        if (isThinkingLevel(message.thinkingLevel))
+          decision.generation.messageThinking = message.thinkingLevel;
+      }
       if (decision.generation.reportedCostUsd !== undefined)
         decision.generation.costSource = 'pi-usage-estimate';
-      if (event.type === 'error') decision.generation.shadow = undefined;
+      if (
+        event.type === 'error' ||
+        state.modelMismatch ||
+        (request.priorAssistant && responseModelDiffers(request.priorAssistant))
+      )
+        decision.generation.shadow = undefined;
     }
   }
 
@@ -280,7 +331,12 @@ const processAttemptEvent = (
   }
   if (event.type === 'done' || event.type === 'error') {
     state.terminalReceived = true;
-    state.generationSucceeded = event.type === 'done';
+    state.generationSucceeded =
+      event.type === 'done' &&
+      event.message.stopReason !== 'aborted' &&
+      event.message.stopReason !== 'error';
+    if (event.type === 'done' && event.message.stopReason === 'aborted')
+      state.generationAborted = true;
     state.terminalEvent = event;
     updateDecisionForTarget(
       decision,
@@ -291,7 +347,6 @@ const processAttemptEvent = (
       attempt.routedTargetLabel,
       attempt.thinking,
     );
-    rememberCompletedTurn(input, event);
   }
   if (state.contentReceived || state.terminalReceived) {
     for (const pending of pendingEvents.splice(0)) stream.push(pending);
@@ -311,6 +366,8 @@ const errorMessageOf = (event: AssistantMessageEvent): string | undefined =>
     : undefined;
 
 const isContentEvent = (event: AssistantMessageEvent): boolean =>
+  event.type === 'text_end' ||
+  event.type === 'thinking_end' ||
   event.type === 'text_delta' ||
   event.type === 'thinking_delta' ||
   event.type === 'toolcall_delta' ||
@@ -318,15 +375,14 @@ const isContentEvent = (event: AssistantMessageEvent): boolean =>
 
 const rememberCompletedTurn = (
   input: GenerationInput,
-  event: Extract<AssistantMessageEvent, { type: 'done' | 'error' }>,
+  message: AssistantMessage,
 ): void => {
-  if (event.type !== 'done' || !input.request.turn) return;
   const turn = input.request.turn;
+  if (!turn) return;
   if (
     !input.request.toolContinuation &&
     // Keep initial advice unshifted: a same-turn replay applies the control to it once.
     !input.request.decision.promptControl &&
-    !input.request.decision.isFallback &&
     input.cache.hasAdvisedDecision(turn)
   )
     input.cache.rememberAdvisedDecision(
@@ -344,17 +400,31 @@ const rememberCompletedTurn = (
     decision: input.request.decision,
     config: input.request.config,
     toolCalls: new Set(
-      event.message.content.flatMap((entry) =>
+      message.content.flatMap((entry) =>
         entry.type === 'toolCall' ? [entry.id] : [],
       ),
     ),
   });
 };
 
+const completeGeneration = (
+  input: GenerationInput,
+  target: Model<Api>,
+  message: AssistantMessage,
+): void => {
+  const { request } = input;
+  // The old policy identifies the physical reply but cannot authorize learning.
+  const record = request.canRecordCompletion();
+  if (record) rememberCompletedTurn(input, message);
+  if (record && request.current()) request.complete(target, message);
+  else request.discard();
+};
+
 const runDelegateAttempt = async (
   attempt: DelegateAttemptInput,
 ): Promise<DelegateAttemptOutcome> => {
   const state: AttemptState = {
+    modelMismatch: false,
     contentReceived: false,
     usageReceived: false,
     terminalReceived: false,
@@ -364,15 +434,22 @@ const runDelegateAttempt = async (
   };
   const pendingEvents: AssistantMessageEvent[] = [];
   const { input, targetModel, modelRef, options } = attempt;
-  const evidence = observeDelegateFailure(targetModel.api, options);
-  const startedAt = Date.now();
+  const evidence = observeDelegateFailure(
+    targetModel.api,
+    options,
+    input.holds.now,
+  );
+  const startedAt = input.holds.now();
   const failure = (error: unknown) => {
     const classified = evidence.classify(error);
-    const hold = input.holds.record(input.request.config, modelRef, classified);
+    const hold = input.request.current()
+      ? input.holds.record(input.request.config, modelRef, classified)
+      : undefined;
     if (hold) input.onHold(`${hold.scope}: ${describeHold(hold)}`);
     return { hold, requestError: classified.kind === 'request' };
   };
   try {
+    options.signal?.throwIfAborted();
     const delegatedStream = attempt.input.registry.streamSimple(
       attempt.targetModel,
       attempt.context,
@@ -405,12 +482,19 @@ const runDelegateAttempt = async (
             },
           };
         }
-      } else input.holds.success(modelRef, startedAt);
+      } else if (
+        state.generationSucceeded &&
+        !state.modelMismatch &&
+        input.request.current()
+      )
+        input.holds.success(modelRef, startedAt, input.request.config);
     }
     return { status: 'terminal', state };
   } catch (error) {
-    if (input.options?.signal?.aborted || state.generationAborted)
+    if (state.generationAborted || isProviderAbort(error, options.signal)) {
+      state.generationAborted = true;
       return { status: 'stop', state, error };
+    }
     const { hold, requestError } = failure(error);
     const reported = hold
       ? new Error(`Model ${hold.scope}: ${describeHold(hold)}.`)
@@ -440,17 +524,36 @@ const runDelegateAttempt = async (
 
 const failureOutcome = (
   error: unknown,
-  exhausted: boolean,
   generationAborted: boolean,
+  controlFailure?: 'request' | 'exhausted',
   partialMessage?: AssistantMessage,
 ): GenerationOutcome => ({
   status: 'failed',
   error,
-  exhausted,
+  controlFailure,
   generationSucceeded: false,
   generationAborted,
   ...(partialMessage ? { partialMessage } : {}),
 });
+
+const supersededOutcome = () =>
+  failureOutcome(
+    new DOMException('Router request superseded', 'AbortError'),
+    true,
+  );
+
+const exhaustedError = (blocked: ReadonlySet<string>, lastError: unknown) => {
+  if (blocked.size)
+    return new Error(
+      `No configured model could complete. On hold: ${[...blocked].join('; ')}.`,
+    );
+  if (lastError instanceof Error) return lastError;
+  return new Error(
+    typeof lastError === 'string'
+      ? lastError
+      : 'Failed to delegate to any model in the chain.',
+  );
+};
 
 export const runGenerationAttempts = async (
   input: GenerationInput,
@@ -473,6 +576,7 @@ export const runGenerationAttempts = async (
     let success = false;
     let attempts = 0;
     let reportedCostUsd: number | undefined = 0;
+    let completedTarget: Model<Api> | undefined;
     let terminalEvent:
       | Extract<AssistantMessageEvent, { type: 'done' | 'error' }>
       | undefined;
@@ -482,7 +586,11 @@ export const runGenerationAttempts = async (
       const { provider, modelId } = parseCanonicalModelRef(modelRef);
       if (provider === 'router') continue;
       const targetModel = input.registry.find(provider, modelId);
-      if (!targetModel) {
+      if (
+        !targetModel ||
+        targetModel.provider !== provider ||
+        targetModel.id !== modelId
+      ) {
         lastError = new Error(`Routed model not found: ${provider}/${modelId}`);
         continue;
       }
@@ -528,6 +636,10 @@ export const runGenerationAttempts = async (
 
         const hold = input.holds.lookup(request.config, modelRef);
         if (hold) {
+          if (hold.kind === 'quota') {
+            request.quotaHeld = true;
+            if (decision.generation) decision.generation.quotaHeld = true;
+          }
           blocked.add(`${hold.scope}: ${describeHold(hold)}`);
           continue;
         }
@@ -546,7 +658,6 @@ export const runGenerationAttempts = async (
           ...delegationOptions,
           ...(delegatedReasoning ? { reasoning: delegatedReasoning } : {}),
         };
-        attempts += 1;
         input.onObservation({
           stage: 'generating',
           decision: {
@@ -558,10 +669,33 @@ export const runGenerationAttempts = async (
             isFallback: index > 0 || modelRef !== request.plan.config.model,
           },
         });
+        input.options?.signal?.throwIfAborted();
+        if (!request.current()) return supersededOutcome();
+        // Synchronous host observers above may have invalidated the live target.
+        const live = input.registry.find(provider, modelId);
+        if (
+          !live ||
+          live.provider !== provider ||
+          live.id !== modelId ||
+          routeThinking(pair, () => live, request.imageAttached) !==
+            pair.thinking ||
+          routeContextWindow(
+            request.plan.config,
+            modelRef,
+            live.contextWindow,
+          ) < targetLimit ||
+          !request.admitAttempt(pair, live)
+        )
+          throw new Error(
+            'Generation attempt rejected by current route policy.',
+          );
+        attempts += 1;
         const attempt = await runDelegateAttempt({
           input,
           target: { provider, modelId },
-          targetModel,
+          targetModel: live,
+          billing: modelMetadata(request.config, modelRef)?.billing,
+          effortOverride: request.thinkingOverrides?.[pair.tier] !== undefined,
           modelRef,
           index,
           routedTargetLabel,
@@ -585,8 +719,8 @@ export const runGenerationAttempts = async (
         if (attempt.status === 'stop')
           return failureOutcome(
             attempt.error,
-            false,
             generationAborted,
+            attempt.state.contentReceived ? undefined : 'request',
             attempt.state.partialMessage,
           );
         if (attempt.status === 'retry') {
@@ -595,37 +729,37 @@ export const runGenerationAttempts = async (
         }
         generationSucceeded = attempt.state.generationSucceeded;
         terminalEvent = attempt.state.terminalEvent;
+        completedTarget = live;
         success = true;
         break;
       } catch (error) {
-        if (input.options?.signal?.aborted)
-          return failureOutcome(error, false, generationAborted);
+        if (isProviderAbort(error, input.options?.signal))
+          return failureOutcome(error, true);
         lastError = error;
       }
     }
 
-    if (!success)
+    if (!success) {
+      if (!request.current()) return supersededOutcome();
       return failureOutcome(
-        blocked.size
-          ? new Error(
-              `No configured model could complete. On hold: ${[...blocked].join('; ')}.`,
-            )
-          : lastError instanceof Error
-            ? lastError
-            : new Error(
-                typeof lastError === 'string'
-                  ? lastError
-                  : 'Failed to delegate to any model in the chain.',
-              ),
-        true,
+        exhaustedError(blocked, lastError),
         generationAborted,
+        attempts && !blocked.size ? 'exhausted' : undefined,
       );
+    }
     if (!terminalEvent)
       return failureOutcome(
         new Error('Provider stream ended without a terminal event.'),
-        true,
         generationAborted,
       );
+    if (
+      generationSucceeded &&
+      terminalEvent.type === 'done' &&
+      completedTarget &&
+      !input.options?.signal?.aborted
+    )
+      completeGeneration(input, completedTarget, terminalEvent.message);
+    else if (generationSucceeded) request.discard();
     return {
       status: 'complete',
       generationSucceeded,
@@ -633,6 +767,9 @@ export const runGenerationAttempts = async (
       terminalEvent,
     };
   } catch (error) {
-    return failureOutcome(error, false, generationAborted);
+    return failureOutcome(
+      error,
+      generationAborted || isProviderAbort(error, input.options?.signal),
+    );
   }
 };

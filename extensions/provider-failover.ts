@@ -1,5 +1,6 @@
 import type { Api, SimpleStreamOptions } from '@earendil-works/pi-ai';
-import type { RouterConfig } from './types';
+import { canonicalModelIdentity } from './model-metadata';
+import type { RouterConfig, RouterHold } from './types';
 
 const MINUTE = 60_000;
 const MAX_HOLDS = 128;
@@ -22,14 +23,6 @@ interface Evidence {
   planReset: number | undefined;
 }
 
-interface Hold {
-  scope: string;
-  kind: 'capacity' | 'quota' | 'billing';
-  until: number;
-  resetKnown: boolean;
-  streak: number;
-}
-
 const future = (time: number, now: number): number | undefined =>
   Number.isSafeInteger(time) &&
   time > now &&
@@ -40,9 +33,8 @@ const future = (time: number, now: number): number | undefined =>
 const retryAfter = (value: string | null, now: number) => {
   if (!value) return undefined;
   if (/^\d+$/.test(value)) return future(now + Number(value) * 1000, now);
-  return /^[A-Za-z]{3}, /.test(value)
-    ? future(Date.parse(value), now)
-    : undefined;
+  const time = Date.parse(value);
+  return new Date(time).toUTCString() === value ? future(time, now) : undefined;
 };
 
 const anthropicReset = (value: string | null, now: number) =>
@@ -54,8 +46,8 @@ const capture = (
   api: Api,
   status: number,
   get: (name: string) => string | null,
+  now: number,
 ): Evidence => {
-  const now = Date.now();
   const retryAt = retryAfter(get('retry-after'), now);
   const prefix = 'anthropic-ratelimit-unified-';
   const planRejected =
@@ -116,20 +108,8 @@ const classify = (evidence: Evidence | undefined, error: unknown): Failure => {
   )?.[1];
   const status =
     evidence && evidence.status >= 400 ? evidence.status : Number(textStatus);
-  const retryAt = evidence?.retryAt;
-  if (evidence?.planRejected) {
-    const { planReset, modelReset, sharedWindow } = evidence;
-    return {
-      kind: 'quota',
-      shared: sharedWindow,
-      retryAt:
-        Math.max(planReset ?? 0, modelReset ? 0 : (retryAt ?? 0)) || undefined,
-      // Keep the longer model-specific deadline without extending the group hold.
-      ...(modelReset
-        ? { modelRetryAt: Math.max(modelReset, retryAt ?? 0) }
-        : {}),
-    };
-  }
+  const retryAt =
+    evidence && evidence.status >= 400 ? evidence.retryAt : undefined;
   if (
     status === 401 ||
     status === 403 ||
@@ -146,7 +126,20 @@ const classify = (evidence: Evidence | undefined, error: unknown): Failure => {
       message,
     )
   )
-    return { kind: 'billing', shared: true };
+    return { kind: 'billing', shared: true, retryAt };
+  if (evidence?.planRejected) {
+    const { planReset, modelReset, sharedWindow } = evidence;
+    return {
+      kind: 'quota',
+      shared: sharedWindow,
+      retryAt:
+        Math.max(planReset ?? 0, modelReset ? 0 : (retryAt ?? 0)) || undefined,
+      // Keep the longer model-specific deadline without extending the group hold.
+      ...(modelReset
+        ? { modelRetryAt: Math.max(modelReset, retryAt ?? 0) }
+        : {}),
+    };
+  }
   if (
     status === 429 &&
     /"(?:code|type)"\s*:\s*"(?:subscription_sharing_usage_limit_exceeded|subscription_sharing_workplace_individual_usage_limit_exceeded)"/.test(
@@ -168,6 +161,7 @@ const classify = (evidence: Evidence | undefined, error: unknown): Failure => {
 export const observeDelegateFailure = (
   api: Api,
   options: SimpleStreamOptions,
+  now = Date.now,
 ) => {
   let evidence: Evidence | undefined;
   return {
@@ -181,6 +175,7 @@ export const observeDelegateFailure = (
             Object.entries(response.headers).find(
               ([header]) => header.toLowerCase() === name,
             )?.[1] ?? null,
+          now(),
         );
         return options.onResponse?.(response, model);
       },
@@ -188,12 +183,16 @@ export const observeDelegateFailure = (
       ...(fetchCapable(api)
         ? {
             fetch: async (resource, init) => {
+              evidence = undefined;
               const response = await (options.fetch ?? globalThis.fetch)(
                 resource,
                 init,
               );
-              evidence = capture(api, response.status, (name) =>
-                response.headers.get(name),
+              evidence = capture(
+                api,
+                response.status,
+                (name) => response.headers.get(name),
+                now(),
               );
               return response;
             },
@@ -204,18 +203,20 @@ export const observeDelegateFailure = (
   };
 };
 
-const quotaGroupFor = (config: RouterConfig, model: string) => {
+const quotaGroupsFor = (config: RouterConfig, model: string) => {
   const groups = new Set(
     Object.values(config.models ?? {}).flatMap((entry) =>
       entry.model === model && entry.quotaGroup ? [entry.quotaGroup] : [],
     ),
   );
-  return groups.size === 1 ? groups.values().next().value : undefined;
+  return [...groups].sort((a, b) => a.localeCompare(b));
 };
 
-export const describeHold = (hold: Hold): string => {
+export const describeHold = (hold: RouterHold): string => {
   if (hold.kind === 'billing')
-    return 'billing blocked; reload after resolving it';
+    return hold.resetKnown
+      ? `billing blocked until ${new Date(hold.until).toISOString()}`
+      : 'billing blocked; reload after resolving it';
   const time = new Date(hold.until).toISOString();
   if (hold.kind === 'capacity') return `cooling down until ${time}`;
   return hold.resetKnown
@@ -225,16 +226,18 @@ export const describeHold = (hold: Hold): string => {
 
 const modelKey = (ref: string) => `model:${ref}`;
 const groupKey = (group: string) => `quota:${group}`;
-const later = (first: Hold | undefined, second: Hold | undefined) =>
-  first && (!second || first.until >= second.until) ? first : second;
+const later = (
+  first: RouterHold | undefined,
+  second: RouterHold | undefined,
+) => (first && (!second || first.until >= second.until) ? first : second);
 
 export const createProviderHolds = (now = Date.now) => {
-  const holds = new Map<string, Hold>();
+  const holds = new Map<string, RouterHold>();
   const active = (key: string) => {
     const hold = holds.get(key);
     return hold && hold.until > now() ? hold : undefined;
   };
-  const write = (key: string, hold: Hold, time: number) => {
+  const write = (key: string, hold: RouterHold, time: number) => {
     const running = holds.get(key);
     if (running && running.until > time && running.until >= hold.until)
       return running;
@@ -245,55 +248,89 @@ export const createProviderHolds = (now = Date.now) => {
     return hold;
   };
   return {
-    lookup: (config: RouterConfig, ref: string) => {
-      const group = quotaGroupFor(config, ref);
-      return later(
-        active(modelKey(ref)),
-        group ? active(groupKey(group)) : undefined,
-      );
+    now,
+    activeHolds: () => {
+      const time = now();
+      return [...holds.values()]
+        .filter((hold) => hold.until > time)
+        .map((hold) => ({ ...hold }));
     },
-    success: (ref: string, startedAt: number) => {
-      const key = modelKey(ref);
-      const hold = holds.get(key);
-      if (hold && hold.until <= startedAt) holds.delete(key);
+    lookup: (config: RouterConfig, ref: string) => {
+      const model = canonicalModelIdentity(config, ref);
+      let hold = active(modelKey(model));
+      for (const group of quotaGroupsFor(config, model))
+        hold = later(hold, active(groupKey(group)));
+      return hold;
+    },
+    success: (ref: string, startedAt: number, config?: RouterConfig) => {
+      const model = config ? canonicalModelIdentity(config, ref) : ref;
+      const groups = config ? quotaGroupsFor(config, model) : [];
+      for (const key of [modelKey(model), ...groups.map(groupKey)]) {
+        const hold = holds.get(key);
+        if (hold && hold.until <= startedAt) holds.delete(key);
+      }
     },
     record: (config: RouterConfig, ref: string, failure: Failure) => {
       const { kind } = failure;
       if (kind === 'request' || kind === 'unknown') return undefined;
-      const group =
-        'shared' in failure && failure.shared
-          ? quotaGroupFor(config, ref)
-          : undefined;
-      const key = group ? groupKey(group) : modelKey(ref);
-      const running = holds.get(key);
+      const model = canonicalModelIdentity(config, ref);
+      const groups =
+        kind !== 'capacity' && 'shared' in failure && failure.shared
+          ? quotaGroupsFor(config, model)
+          : [];
       const time = now();
-      const streak =
-        kind === 'capacity' && running?.kind === kind
-          ? Math.min(running.streak + Number(running.until <= time), 5)
-          : 1;
-      const retryAt = 'retryAt' in failure ? failure.retryAt : undefined;
-      const delay =
-        kind === 'capacity'
-          ? Math.min(15_000 * 2 ** (streak - 1), 3 * MINUTE)
-          : 15 * MINUTE;
-      const until = kind === 'billing' ? Infinity : (retryAt ?? time + delay);
-      const hold = write(
-        key,
-        {
-          scope: group ?? ref,
-          kind,
-          until,
-          resetKnown: retryAt !== undefined,
-          streak,
-        },
-        time,
-      );
+      const retryAt =
+        'retryAt' in failure && failure.retryAt !== undefined
+          ? future(failure.retryAt, time)
+          : undefined;
+      // Keep private group names in the map keys, never in diagnostics or errors.
+      const scope = groups.length
+        ? ({ scopeType: 'shared', scope: 'Shared quota' } as const)
+        : ({ scopeType: 'model', scope: model } as const);
+      let hold: RouterHold | undefined;
+      for (const key of groups.length
+        ? groups.map(groupKey)
+        : [modelKey(model)]) {
+        const running = holds.get(key);
+        const streak =
+          kind !== 'billing' && running?.kind === kind
+            ? Math.min(running.streak + Number(running.until <= time), 5)
+            : 1;
+        const delay =
+          kind === 'capacity'
+            ? Math.min(15_000 * 2 ** (streak - 1), 3 * MINUTE)
+            : Math.min(15 * MINUTE * 2 ** (streak - 1), 120 * MINUTE);
+        const until = retryAt ?? (kind === 'billing' ? Infinity : time + delay);
+        hold = later(
+          hold,
+          write(
+            key,
+            {
+              ...scope,
+              kind,
+              until,
+              resetKnown: retryAt !== undefined,
+              streak,
+            },
+            time,
+          ),
+        );
+      }
       const modelRetryAt =
-        'modelRetryAt' in failure ? failure.modelRetryAt : undefined;
-      if (modelRetryAt !== undefined && modelRetryAt > time)
+        'modelRetryAt' in failure && failure.modelRetryAt !== undefined
+          ? future(failure.modelRetryAt, time)
+          : undefined;
+      if (modelRetryAt !== undefined)
         write(
-          modelKey(ref),
-          { scope: ref, kind, until: modelRetryAt, resetKnown: true, streak },
+          modelKey(model),
+          {
+            scopeType: 'model',
+            scope: model,
+            kind,
+            until: modelRetryAt,
+            resetKnown: true,
+            streak: hold?.streak ?? 1,
+          },
           time,
         );
       return hold;

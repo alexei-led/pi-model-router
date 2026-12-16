@@ -518,7 +518,9 @@ describe('usageSummary tiers and comparison', () => {
       },
     });
     expect(lines).toContain('Same tokens on Opus 5.5: $5.00 vs $2.00 routed');
-    expect(lines).toContain('−$3.00 (−60%) · estimate over 3 replies');
+    expect(lines).toContain(
+      '−$3.00 (−60%) · estimate over 3/3 retained decisions (matched single-attempt replies)',
+    );
     expect(lines.at(-1)).toBe('Catalog prices, not a bill. Advice excluded.');
   });
 
@@ -603,6 +605,23 @@ describe('shortReason', () => {
     advisor: 'c',
     outcome,
   });
+  it('does not claim a known effort change when the response model differs', () => {
+    const view = {
+      ...stay,
+      switchCost: cost('effort-cache-shared'),
+      actual: { ...route('high'), modelMismatch: true },
+    };
+    expect(shortReason(view)).toBe('! mismatch');
+    expect(routeReason(view)).toBe('Model mismatch · effort unknown');
+    expect(
+      routeReason({
+        ...view,
+        switchCost: undefined,
+        advice: advice('selected'),
+      }),
+    ).toContain('Classifier advice accepted');
+  });
+
   it.each<[string, Partial<RouterUISnapshot>, string]>([
     ['choosing', { lifecycle: 'choosing' }, '… choosing'],
     ['cancelled', { lifecycle: 'cancelled' }, '= cancelled'],

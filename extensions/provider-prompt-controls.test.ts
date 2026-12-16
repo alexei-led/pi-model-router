@@ -2,6 +2,7 @@ import type { Api, Context, Message } from '@earendil-works/pi-ai';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { expect, it, vi } from 'vitest';
 import { normalizeConfig } from './config';
+import { createEffortQueue } from './effort-queue';
 import { snapshotDecision } from './state';
 import { consume, events, message, model, required } from './test/fixtures';
 import {
@@ -330,6 +331,443 @@ const result = (id: string): Extract<Message, { role: 'toolResult' }> => ({
   timestamp: Date.now(),
 });
 
+const nativeFixture = () => {
+  const s = configured();
+  const manager = SessionManager.inMemory();
+  s.state.lastExtensionContext = {
+    ...required(s.state.lastExtensionContext),
+    sessionManager: manager,
+  };
+  const messages: Message[] = [];
+  const append = (entry: Message) => {
+    manager.appendMessage(entry);
+    messages.push(entry);
+  };
+  const custom = (type: string, content: string, timestamp?: number) => {
+    manager.appendCustomMessageEntry(type, content, false);
+    messages.push({
+      role: 'user',
+      content,
+      timestamp:
+        timestamp ?? Date.parse(required(manager.getBranch().at(-1)).timestamp),
+    });
+  };
+  const dispatch = async (signal?: AbortSignal) =>
+    (await consume(s.stream({ messages }, signal))).result.stopReason;
+  return { ...s, manager, messages, append, custom, dispatch };
+};
+
+const failTransport = async (s: ReturnType<typeof nativeFixture>) => {
+  s.delegate.mockImplementationOnce(() => {
+    throw new Error('fetch failed');
+  });
+  const { result } = await consume(s.stream({ messages: s.messages }));
+  expect(result).toMatchObject({
+    stopReason: 'error',
+    provider: 'router',
+    content: [],
+    errorMessage: 'fetch failed',
+  });
+  return result;
+};
+
+it.each([
+  ['maxthink', 'deep', 'high'],
+  ['highthink', 'deep', 'high'],
+  ['lowthink', 'small', 'low'],
+  ['nothink', 'tiny', undefined],
+  ['morethink', 'primary', 'high'],
+  ['lessthink', 'primary', 'low'],
+])(
+  'keeps %s through consecutive Pi omissions, but not a duplicate after success',
+  async (keyword, target, reasoning) => {
+    const s = nativeFixture();
+    delete required(s.state.currentConfig.profiles.balanced?.medium).fallbacks;
+    s.append({ role: 'user', content: `${keyword} trace this`, timestamp: 1 });
+    for (let i = 0; i < 2; i++) {
+      const failed = await failTransport(s);
+      expect(s.delegate).toHaveBeenCalledTimes(i + 1);
+      const id = s.manager.appendMessage(failed);
+      if (i === 1) s.manager.appendContextEdit(id, { content: 'replaced' });
+      s.manager.appendContextEdit(id, null);
+      expect(s.manager.buildSessionProjection().messages).toEqual(s.messages);
+    }
+    expect(await s.dispatch()).toBe('stop');
+    expect(
+      s.delegate.mock.calls.map(([m, , options]) => [m.id, options?.reasoning]),
+    ).toEqual(Array(3).fill([target, reasoning]));
+    expect(s.state.lastDecision?.promptControl).toEqual({
+      keyword,
+      outcome: 'applied',
+    });
+    expect(await s.dispatch()).toBe('stop');
+    expect(s.state.lastDecision?.promptControl).toBeUndefined();
+  },
+);
+
+it.each([
+  ['work', 'high', 'queue'],
+  ['lessthink work', 'low', 'keyword-over-queue'],
+])(
+  'reuses only the original intent for %s after a failed fallback, leaving a replacement step pending',
+  async (prompt, reasoning, source) => {
+    const s = nativeFixture();
+    const queue = createEffortQueue();
+    const take = vi.fn(
+      (user: Extract<Message, { role: 'user' }>, profile: string) =>
+        queue.bind()?.(user, profile, s.manager),
+    );
+    s.state.takeQueuedEffort = take;
+    queue.queue('up', 'balanced', s.manager);
+    s.append({ role: 'user', content: prompt, timestamp: 1 });
+    s.custom('extension-context', 'nothink custom', 3);
+    const customTimestamp = Date.parse(
+      required(s.manager.getBranch().at(-1)).timestamp,
+    );
+    s.delegate.mockReturnValueOnce(
+      events({
+        type: 'error',
+        reason: 'error',
+        error: message({
+          stopReason: 'error',
+          errorMessage: 'connection error',
+          content: [],
+        }),
+      }),
+    );
+    const failed = await failTransport(s);
+    expect(s.delegate).toHaveBeenCalledTimes(2);
+    const id = s.manager.appendMessage(failed);
+    s.manager.appendContextEdit(id, null);
+    // Pi rebuilds the projection from its persisted custom timestamp on retry.
+    required(s.messages[1]).timestamp = customTimestamp;
+    queue.queue('down', 'balanced', s.manager);
+    expect(await s.dispatch()).toBe('stop');
+    expect(s.delegate.mock.calls.at(-1)?.[2]?.reasoning).toBe(reasoning);
+    expect(s.state.lastDecision?.promptControl?.source).toBe(source);
+    expect(take).toHaveBeenCalledOnce();
+    expect(queue.direction).toBe('down');
+    s.append({ role: 'user', content: 'next', timestamp: 2 });
+    expect(await s.dispatch()).toBe('stop');
+    expect(s.state.lastDecision?.thinking).toBe('low');
+    expect(queue.direction).toBeUndefined();
+  },
+);
+
+it('revalidates a native retry against a new pin', async () => {
+  const s = nativeFixture();
+  s.append({ role: 'user', content: 'maxthink trace', timestamp: 1 });
+  const id = s.manager.appendMessage(await failTransport(s));
+  s.manager.appendContextEdit(id, null);
+  s.state.pinnedTierByProfile.balanced = 'low';
+  expect(await s.dispatch()).toBe('stop');
+  expect(s.state.lastDecision).toMatchObject({
+    tier: 'low',
+    promptControl: { keyword: 'maxthink', outcome: 'pinned' },
+  });
+});
+
+it.each([
+  'no edit',
+  'newer replacement',
+  'different error',
+  'wrong model',
+  'notification',
+  'notification before failure',
+  'unrelated omission',
+  'edited user',
+  'unclaimed',
+  'duplicate',
+  'new profile',
+  'sibling',
+  'tool result',
+])('does not revive a control from an invalid Pi retry: %s', async (change) => {
+  const s = nativeFixture();
+  s.append({ role: 'user', content: 'maxthink trace', timestamp: 1 });
+  const userId = required(s.manager.getBranch().at(-1)).id;
+  if (change === 'sibling') s.manager.appendCustomEntry('original');
+  const failed =
+    change === 'unclaimed'
+      ? message({
+          provider: 'router',
+          model: 'balanced',
+          content: [],
+          stopReason: 'error',
+          errorMessage: 'fetch failed',
+        })
+      : await failTransport(s);
+  if (change === 'sibling') s.manager.branch(userId);
+  if (change === 'duplicate') expect(await s.dispatch()).toBe('stop');
+  if (change === 'wrong model') failed.model = 'foreign';
+  if (change === 'different error') failed.errorMessage = 'socket hang up';
+  if (change === 'notification before failure')
+    s.custom('subagent-notify', 'wake');
+  if (change === 'unrelated omission')
+    s.manager.appendContextEdit(s.manager.appendMessage(failed), null);
+  if (change === 'edited user')
+    s.manager.appendContextEdit(userId, { content: 'new prompt' });
+  const id = s.manager.appendMessage(failed);
+  if (change !== 'no edit') s.manager.appendContextEdit(id, null);
+  if (change === 'newer replacement')
+    s.manager.appendContextEdit(id, { content: 'restored' });
+  if (change === 'notification') s.custom('subagent-notify', 'wake');
+  if (change === 'new profile')
+    s.state.currentConfig.profiles.balanced = structuredClone(
+      required(s.state.currentConfig.profiles.balanced),
+    );
+  if (change === 'tool result')
+    s.manager.appendContextEdit(
+      s.manager.appendMessage(result('invalid')),
+      null,
+    );
+  const take = vi.fn(() => 'up' as const);
+  s.state.takeQueuedEffort = take;
+  expect(await s.dispatch()).toBe('stop');
+  expect(s.state.lastDecision?.promptControl).toBeUndefined();
+  expect(take).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['visible output', 'error'],
+  ['abort', 'aborted'],
+  ['caller cancellation', 'aborted'],
+  ['success', 'stop'],
+])(
+  'never reopens a control after %s even if Pi omits the response',
+  async (scenario, reason) => {
+    const s = nativeFixture();
+    const controller = new AbortController();
+    s.append({ role: 'user', content: 'maxthink trace', timestamp: 1 });
+    const failed = message({
+      model: 'deep',
+      stopReason: 'error',
+      errorMessage: 'fetch failed',
+    });
+    if (scenario === 'visible output')
+      s.delegate.mockReturnValueOnce(
+        events(
+          {
+            type: 'text_delta',
+            contentIndex: 0,
+            delta: 'answer',
+            partial: failed,
+          },
+          { type: 'error', reason: 'error', error: failed },
+        ),
+      );
+    if (scenario === 'abort')
+      s.delegate.mockImplementationOnce(() => {
+        throw new DOMException('fetch failed', 'AbortError');
+      });
+    if (scenario === 'caller cancellation')
+      s.delegate.mockImplementationOnce(() => {
+        controller.abort();
+        throw new Error('fetch failed');
+      });
+    const { result } = await consume(
+      s.stream({ messages: s.messages }, controller.signal),
+    );
+    expect(result.stopReason).toBe(reason);
+    s.manager.appendContextEdit(s.manager.appendMessage(result), null);
+    expect(await s.dispatch()).toBe('stop');
+    expect(s.state.lastDecision?.promptControl).toBeUndefined();
+    expect(s.delegate.mock.calls.map(([m]) => m.id)).toEqual([
+      'deep',
+      'primary',
+    ]);
+  },
+);
+
+it('matches the latest native steering prompt before multiple custom messages despite timestamp drift and duplicate content', async () => {
+  const s = nativeFixture();
+  s.append({ role: 'user', content: 'maxthink old', timestamp: 10 });
+  s.append(tool('one'));
+  s.append(result('one'));
+  const steer = {
+    role: 'user' as const,
+    content: 'lessthink steer',
+    timestamp: 20,
+  };
+  s.append(steer);
+  s.custom('pending-next-turn', steer.content, steer.timestamp);
+  s.custom('subagent-notify', 'nothink custom');
+  expect(await s.dispatch()).toBe('stop');
+  expect(s.state.lastDecision).toMatchObject({
+    thinking: 'low',
+    promptControl: { keyword: 'lessthink' },
+  });
+  const take = vi.fn(() => 'up' as const);
+  s.state.takeQueuedEffort = take;
+  expect(await s.dispatch()).toBe('stop');
+  expect(s.state.lastDecision?.promptControl).toBeUndefined();
+  s.custom('subagent-notify', 'morethink notification');
+  expect(await s.dispatch()).toBe('stop');
+  expect(s.state.lastDecision?.promptControl).toBeUndefined();
+  s.custom('extension-context', 'maxthink custom');
+  expect(await s.dispatch()).toBe('stop');
+  expect(s.state.lastDecision?.promptControl).toBeUndefined();
+  expect(take).not.toHaveBeenCalled();
+  s.append(steer);
+  expect(await s.dispatch()).toBe('stop');
+  expect(take).toHaveBeenCalledOnce();
+  expect(s.state.lastDecision?.promptControl).toMatchObject({
+    source: 'keyword-over-queue',
+    keyword: 'lessthink',
+  });
+});
+
+it.each([
+  'custom only',
+  'missing user',
+  'different prompt',
+  'different timestamp',
+  'invalid native timestamp',
+  'different custom',
+  'tool result',
+  'assistant',
+])(
+  'never authorizes controls from a mismatched or stale branch suffix: %s',
+  async (scenario) => {
+    const s = nativeFixture();
+    const take = vi.fn(() => 'up' as const);
+    s.state.takeQueuedEffort = take;
+    const prompt = {
+      role: 'user' as const,
+      content: 'maxthink old',
+      timestamp: scenario === 'invalid native timestamp' ? 0 : 1,
+    };
+    if (scenario !== 'custom only') s.append(prompt);
+    if (scenario === 'missing user') s.messages.pop();
+    if (scenario === 'different prompt')
+      s.messages[0] = { ...prompt, content: 'nothink steer' };
+    if (scenario === 'different timestamp')
+      s.messages[0] = { ...prompt, timestamp: 2 };
+    if (scenario === 'assistant' || scenario === 'tool result')
+      s.append(tool('one'));
+    if (scenario === 'tool result') s.append(result('invalid'));
+    s.custom('unrecognized', prompt.content, 1);
+    if (scenario === 'different custom')
+      s.messages[1] = { ...prompt, content: 'nothink steer' };
+    expect(await s.dispatch()).toBe('stop');
+    expect(s.state.lastDecision?.promptControl).toBeUndefined();
+    expect(take).not.toHaveBeenCalled();
+  },
+);
+
+it('reuses a displaced effort step only through a validated tool continuation', async () => {
+  const s = nativeFixture();
+  const take = vi.fn(() => 'up' as const);
+  s.state.takeQueuedEffort = take;
+  s.append({ role: 'user', content: 'work', timestamp: 1 });
+  s.custom('extension-context', 'lessthink injected');
+  const assistant = tool('call');
+  s.delegate.mockReturnValueOnce(
+    events({ type: 'done', reason: 'toolUse', message: assistant }),
+  );
+  expect(await s.dispatch()).toBe('toolUse');
+  s.append(assistant);
+  s.append(result('call'));
+  s.custom('subagent-notify', 'maxthink injected');
+  expect(await s.dispatch()).toBe('stop');
+  expect(s.state.lastDecision).toMatchObject({
+    thinking: 'high',
+    reuse: 'continuation',
+    promptControl: { source: 'queue' },
+  });
+  expect(take).toHaveBeenCalledOnce();
+});
+
+it.each(['abort', 'sibling', 'steering', 'profile replacement'])(
+  'does not claim a displaced prompt when %s interrupts advice',
+  async (change) => {
+    const s = nativeFixture();
+    enableAdvisors(s, 'medium');
+    const take = vi.fn(() => 'down' as const);
+    s.state.takeQueuedEffort = take;
+    const user = {
+      role: 'user' as const,
+      content: 'maxthink task',
+      timestamp: 1,
+    };
+    s.append(user);
+    s.custom('extension-context', 'nothink injected');
+    const controller = new AbortController();
+    vi.mocked(s.registry.classify).mockImplementationOnce(
+      async (target, context) => {
+        if (change === 'abort') controller.abort();
+        if (change === 'sibling') s.manager.resetLeaf();
+        if (change === 'steering') {
+          s.manager.appendMessage(user);
+          s.manager.appendCustomMessageEntry(
+            'extension-context',
+            'nothink injected',
+            true,
+          );
+        }
+        if (change === 'profile replacement')
+          s.state.currentConfig.profiles.balanced = structuredClone(
+            required(s.state.currentConfig.profiles.balanced),
+          );
+        return classifierResponse(target, context, 'medium');
+      },
+    );
+    const reason = await s.dispatch(controller.signal);
+    expect(take).not.toHaveBeenCalled();
+    expect(s.state.lastDecision?.promptControl).toBeUndefined();
+    // A newer native user supersedes this request even when its text matches.
+    expect(reason).toBe('aborted');
+    expect(s.delegate).not.toHaveBeenCalled();
+    if (change === 'abort') {
+      expect(await s.dispatch()).toBe('stop');
+      expect(take).toHaveBeenCalledOnce();
+      expect(s.state.lastDecision?.promptControl?.keyword).toBe('maxthink');
+    }
+  },
+);
+
+it('keeps a legitimate SDK prompt without native records, but never scans behind its tail', async () => {
+  const s = nativeFixture();
+  s.messages.push({ role: 'user', content: 'maxthink work', timestamp: 1 });
+  expect(await s.dispatch()).toBe('stop');
+  expect(s.state.lastDecision?.tier).toBe('high');
+  s.messages.push({ role: 'user', content: 'steer', timestamp: 2 });
+  expect(await s.dispatch()).toBe('stop');
+  expect(s.state.lastDecision?.promptControl).toBeUndefined();
+});
+
+it('never spends pending effort on a tool review or the review consumer', async () => {
+  const s = configured();
+  enableAdvisors(s, 'medium');
+  required(s.state.currentConfig.advisor).reviewEveryRequests = 1;
+  const { messages } = userContext('start');
+  const take = vi.fn(() => 'up' as const);
+  for (const id of ['one', 'two', 'three']) {
+    const assistant = tool(id);
+    s.delegate.mockReturnValueOnce(
+      events({ type: 'done', reason: 'toolUse', message: assistant }),
+    );
+    expect((await consume(s.stream({ messages }))).result.stopReason).toBe(
+      'toolUse',
+    );
+    s.state.takeQueuedEffort = take;
+    messages.push(assistant, result(id));
+    if (id === 'two') await s.waitForReviews(1);
+  }
+  expect(take).not.toHaveBeenCalled();
+  expect(s.delegate.mock.calls.map((call) => call[2]?.reasoning)).toEqual([
+    'medium',
+    'medium',
+    'medium',
+  ]);
+  messages.push({ role: 'user', timestamp: 100, content: 'steer' });
+  await consume(s.stream({ messages }));
+  expect(take).toHaveBeenCalledOnce();
+  expect(s.delegate.mock.calls.at(-1)?.[2]?.reasoning).toBe('high');
+  expect(
+    formatDecision(snapshotDecision(required(s.state.lastDecision))),
+  ).toContain('effort up=applied');
+});
+
 it('keeps one effort step through valid native tool requests, ignores notification text and reviews, and honors fresh steering', async () => {
   const s = configured();
   enableAdvisors(s, 'medium');
@@ -496,10 +934,13 @@ it('preserves Google signed tool compatibility when a keyed plan is invalidated'
   );
   await consume(s.stream({ messages: [goal] }));
   s.state.currentConfig = structuredClone(s.state.currentConfig);
+  const take = vi.fn(() => 'down' as const);
+  s.state.takeQueuedEffort = take;
   expect(
     (await consume(s.stream({ messages: [goal, assistant, result('google')] })))
       .result.stopReason,
   ).toBe('stop');
+  expect(take).not.toHaveBeenCalled();
   expect(s.state.lastDecision).toMatchObject({
     targetLabel: 'test/deep',
     reasonCode: 'continuation',
@@ -697,6 +1138,23 @@ it('keeps the failure floor ahead of a lower keyword and distinguishes the safeg
     reasonCode: 'escalation',
     promptControl: { outcome: 'safeguard' },
   });
+  const take = vi.fn(() => 'down' as const);
+  s.state.takeQueuedEffort = take;
+  await consume(
+    s.stream({
+      messages: [
+        ...first.messages,
+        { role: 'user', content: 'work', timestamp: 2 },
+      ],
+    }),
+  );
+  expect(take).toHaveBeenCalledOnce();
+  expect(s.state.lastDecision).toMatchObject({
+    tier: 'medium',
+    thinking: 'medium',
+    promptControl: { source: 'queue', outcome: 'safeguard' },
+  });
+  delete s.state.takeQueuedEffort;
   expect(
     (
       await consume(

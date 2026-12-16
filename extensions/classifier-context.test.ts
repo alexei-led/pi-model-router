@@ -3,6 +3,7 @@ import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { describe, expect, it } from 'vitest';
 import {
   buildClassifierContext,
+  currentGoalExcerpt,
   estimateClassifierTextTokens,
   notificationMessageIndices,
 } from './context';
@@ -613,4 +614,276 @@ describe('native notification provenance', () => {
       ).toEqual([]);
     },
   );
+});
+
+describe('classifier evidence masking before truncation', () => {
+  it('consumes repeated JWT prefixes without losing long tokens or neighboring credentials', () => {
+    const header = 'eyJ'.repeat(100_000);
+    const { state } = buildClassifierContext(
+      { messages: [user(`${header} sk-HIDDEN ${header}.HIDDEN.signature`)] },
+      100,
+    );
+    expect(state.currentRequest.text).toContain('eyJ');
+    expect(state.currentRequest.text).not.toContain('HIDDEN');
+    expect(state.currentRequest.text).toContain('[masked]');
+  });
+  it.each([
+    'Authorization: Bearer HIDDEN',
+    'proxy-authorization: Basic HIDDEN',
+    'Authorization: Bearer\r\n  HIDDEN',
+    'Set-Cookie: session=HIDDEN; secure',
+    'X-API-Key: HIDDEN',
+    'export AWS_SECRET_ACCESS_KEY=HIDDEN',
+    'clientSecret = "HIDDEN with spaces"',
+    `db_password='multiline\nHIDDEN'`,
+    JSON.stringify({ nested: { refreshToken: 'HIDDEN' } }),
+    JSON.stringify({ text: JSON.stringify({ apiKey: 'HIDDEN' }) }),
+    'https://user:HIDDEN@fixture.invalid',
+    'ghp_HIDDEN github_pat_HIDDEN sk-proj-HIDDEN',
+    'eyJabc.HIDDEN.ABCDEFG',
+    'HIDDEN\n-----END ENCRYPTED PRIVATE KEY-----',
+    '-----BEGIN OPENSSH PRIVATE KEY-----\nHIDDEN',
+  ])('masks %s without modifying source messages', (secret) => {
+    const context = { messages: [user(`${secret}\npublic`)] };
+    const result = buildClassifierContext(context, 1000);
+    expect(result.state.currentRequest.text).not.toContain('HIDDEN');
+    expect(context.messages[0]?.content).toContain('HIDDEN');
+  });
+
+  it.each([false, true])(
+    'masks across selected prior turns, tools, request and loop in transcript order (tool first: %s)',
+    (toolFirst) => {
+      const answer = (text: string) =>
+        message({ content: [{ type: 'text', text }] });
+      const previous = [answer('HIDDEN_ANSWER'), tool('HIDDEN_TOOL', true)];
+      const context = {
+        messages: [
+          user(`public ${'x'.repeat(2000)} -----BEGIN PRIVATE KEY-----`),
+          answer('HIDDEN_OLD'),
+          user('HIDDEN_USER'),
+          ...(toolFirst ? previous.reverse() : previous),
+          user('HIDDEN_REQUEST'),
+          answer('HIDDEN_PROGRESS'),
+          user('-----END PRIVATE KEY-----\nsafe notification'),
+        ],
+      };
+      const { state, metrics } = buildClassifierContext(
+        context,
+        100,
+        { ...options, maxHistoryTokens: 80 },
+        [7],
+      );
+      expect(JSON.stringify(state)).not.toContain('HIDDEN');
+      expect(state.recentDialogue.at(-1)?.text).toContain('safe notification');
+      expect(state.recentToolEvidence[0]?.text).toBe('[masked]');
+      expect(state.currentRequest.text).toBe('[masked]');
+      expect(currentGoalExcerpt(context, 5, [7])).toEqual(state.currentRequest);
+      expect(metrics.truncatedBlocks).toBeGreaterThan(0);
+      expect(
+        metrics.currentRequestTokens +
+          metrics.historyTokens +
+          metrics.toolTokens,
+      ).toBeLessThanOrEqual(100);
+      expect(context.messages[5]?.content).toBe('HIDDEN_REQUEST');
+    },
+  );
+
+  it('carries a clipped prior answer into selected loop tools without consulting superseded evidence', () => {
+    const context: Context = {
+      messages: [
+        user('old'),
+        {
+          ...tool('', true),
+          get content(): never {
+            throw new Error('read superseded prior tool');
+          },
+        },
+        message({
+          content: [{ type: 'text', text: '-----BEGIN PRIVATE KEY-----' }],
+        }),
+        user('HIDDEN_REQUEST'),
+        { role: 'system', content: '-----END PRIVATE KEY-----', timestamp: 2 },
+        tool('HIDDEN_TOOL'),
+        tool('-----END PRIVATE KEY-----\nsafe'),
+      ],
+    };
+    const policy = {
+      ...options,
+      maxHistoryTokens: 0,
+      toolResults: 'recent' as const,
+    };
+    const { state } = buildClassifierContext(context, 100, policy);
+    expect(state.recentDialogue).toEqual([]);
+    expect(state.currentRequest.text).toBe('[masked]');
+    expect(state.recentToolEvidence.map((entry) => entry.text)).toEqual([
+      '[masked]',
+      '[masked]\nsafe',
+    ]);
+    expect(currentGoalExcerpt(context, 10, [], policy)).toEqual(
+      state.currentRequest,
+    );
+  });
+
+  it('honors the configured prior tool selection for anchors even without dialogue', () => {
+    const excluded = {
+      ...tool(''),
+      get content(): never {
+        throw new Error('read excluded tool');
+      },
+    };
+    const context = {
+      messages: [
+        user('old'),
+        excluded,
+        tool('-----BEGIN RSA PRIVATE KEY-----'),
+        user('HIDDEN_GOAL'),
+        message({
+          content: [
+            { type: 'text', text: '-----END RSA PRIVATE KEY-----\nsafe' },
+          ],
+        }),
+      ],
+    };
+    const policy = { ...options, previousTurns: 0 };
+    expect(currentGoalExcerpt(context, 10, [], policy).text).toBe('[masked]');
+    const { state } = buildClassifierContext(context, 100, policy);
+    expect(state.currentRequest.text).toBe('[masked]');
+    expect(state.recentDialogue.map((entry) => entry.text)).toEqual([
+      '[masked]\nsafe',
+    ]);
+    expect(state.recentToolEvidence[0]?.scope).toBe('previous');
+    const disabled = { ...policy, toolResults: 'none' as const };
+    const skipped = {
+      messages: [user('old'), excluded, user('ordinary goal')],
+    };
+    expect(currentGoalExcerpt(skipped, 10, [], disabled).text).toBe(
+      'ordinary goal',
+    );
+    expect(
+      buildClassifierContext(skipped, 100, disabled).state.recentToolEvidence,
+    ).toEqual([]);
+  });
+
+  it('closes a prior assistant key at a later tool without reading thinking or tool arguments', () => {
+    const context = {
+      messages: [
+        user('safe user'),
+        message({
+          content: [{ type: 'text', text: '-----BEGIN PRIVATE KEY-----' }],
+        }),
+        message({
+          content: [
+            {
+              type: 'thinking',
+              get thinking(): never {
+                throw new Error('read thinking');
+              },
+            },
+            {
+              type: 'toolCall',
+              id: 'c',
+              name: 'test',
+              get arguments(): never {
+                throw new Error('read arguments');
+              },
+            },
+          ],
+        }),
+        tool('HIDDEN\n-----END PRIVATE KEY-----\nsafe tool', true),
+        user('safe request'),
+      ],
+    };
+    const { state } = buildClassifierContext(context, 100);
+    expect(state.recentToolEvidence[0]?.text).toBe('[masked]\nsafe tool');
+    expect(state.currentRequest.text).toBe('safe request');
+    expect(currentGoalExcerpt(context, 20)).toEqual(state.currentRequest);
+  });
+
+  it('masks a split private key and API token before clipping goals and tool blocks', () => {
+    const context: Context = {
+      messages: [
+        {
+          role: 'user',
+          timestamp: 1,
+          content: [
+            { type: 'text', text: 'inspect -----BEG' },
+            { type: 'text', text: 'IN RSA PRIVATE KEY-----\nHIDDEN' },
+            {
+              type: 'text',
+              text: '\n-----END RSA PRIVATE KEY-----\nkeep this',
+            },
+          ],
+        },
+        {
+          ...tool(''),
+          content: [
+            { type: 'text', text: `${'x'.repeat(2000)} sk-pr` },
+            { type: 'text', text: `oj-${'HIDDEN'.repeat(1000)}` },
+          ],
+        },
+        tool(
+          `debug\n${'z'.repeat(2000)}\nTOKEN=${'HIDDEN'.repeat(1000)}`,
+          true,
+        ),
+      ],
+    };
+    const result = buildClassifierContext(context, 100, {
+      ...options,
+      toolResults: 'recent',
+    });
+    expect(result.state.currentRequest.text).toBe(
+      'inspect [masked]\nkeep this',
+    );
+    expect(
+      result.state.recentToolEvidence.map((entry) => entry.truncated),
+    ).toEqual([true, true]);
+    expect(JSON.stringify(result.state)).not.toMatch(/HIDDEN|DEN|PRIVATE KEY/);
+    expect(
+      result.metrics.currentRequestTokens + result.metrics.toolTokens,
+    ).toBeLessThanOrEqual(100);
+    expect(currentGoalExcerpt(context, 20)).toEqual(
+      result.state.currentRequest,
+    );
+    const longGoal = {
+      messages: [
+        user(`review ${'x'.repeat(5000)}\napi_key=${'HIDDEN'.repeat(1000)}`),
+      ],
+    };
+    const anchor = currentGoalExcerpt(longGoal, 20);
+    expect(anchor.truncated).toBe(true);
+    expect(anchor.text).not.toContain('HIDDEN');
+    expect(estimateClassifierTextTokens(anchor.text)).toBeLessThanOrEqual(20);
+  });
+});
+
+it('does not expose middle fragments of a private key spread across selected loop messages', () => {
+  const result = buildClassifierContext(
+    {
+      messages: [
+        user('debug the parser'),
+        tool('-----BEGIN RSA PRIVATE KEY-----'),
+        message({ content: [{ type: 'text', text: 'HIDDEN' }] }),
+        tool('HIDDEN', true),
+        tool('-----END RSA PRIVATE KEY-----\nsafe next line'),
+      ],
+    },
+    1000,
+    { ...options, toolResults: 'recent' },
+  );
+  expect(JSON.stringify(result.state)).not.toContain('HIDDEN');
+  expect(JSON.stringify(result.state)).toContain('safe next line');
+});
+
+it('does not lose a credential boundary while masking another text block', () => {
+  const content = ['inspect', 'sk-proj-HIDDEN', '\napi_key=HIDDEN'].map(
+    (text) => ({ type: 'text' as const, text }),
+  );
+  const { state } = buildClassifierContext(
+    { messages: [{ role: 'user', timestamp: 1, content }] },
+    100,
+  );
+  expect(state.currentRequest.text).not.toContain('HIDDEN');
+  expect(
+    currentGoalExcerpt({ messages: [user('review task-documents')] }, 100).text,
+  ).toBe('review task-documents');
 });

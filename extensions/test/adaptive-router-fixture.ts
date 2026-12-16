@@ -61,6 +61,7 @@ export const adaptiveFixtureConfig = {
 
 export default (pi: ExtensionAPI) => {
   let requests = 0;
+  let classifications = 0;
   let interactive = false;
   const physical: { request: number; model: string; effort: string }[] = [];
   const observed: {
@@ -96,6 +97,7 @@ export default (pi: ExtensionAPI) => {
     context: ClassifierContext,
     options?: ClassifierOptions,
   ): Promise<ClassifierResult> => {
+    classifications++;
     const phase = currentPhase();
     const question = context.questions.route;
     const candidate =
@@ -177,7 +179,12 @@ export default (pi: ExtensionAPI) => {
             ? interactive
               ? 'Local adaptive fixture complete: 21 requests; explore → code → debug → docs → explore. No network calls.'
               : 'ADAPTIVE_FIXTURE_TRACE ' +
-                JSON.stringify({ physical, observed, noNetwork: true })
+                JSON.stringify({
+                  physical,
+                  observed,
+                  classifications,
+                  noNetwork: true,
+                })
             : 'Local fixture is now working on ' +
               currentPhase().activity +
               '.',
@@ -255,6 +262,7 @@ export default (pi: ExtensionAPI) => {
     description: 'Reset deterministic local loop fixture (no model calls)',
     handler: async (_args, ctx) => {
       requests = 0;
+      classifications = 0;
       physical.length = 0;
       observed.length = 0;
       ctx.ui.notify('LOCAL ADAPTIVE FIXTURE reset · no network', 'info');
@@ -265,7 +273,12 @@ export default (pi: ExtensionAPI) => {
     handler: async (_args, ctx) => {
       ctx.ui.notify(
         'ADAPTIVE_FIXTURE_TRACE ' +
-          JSON.stringify({ physical, observed, noNetwork: true }),
+          JSON.stringify({
+            physical,
+            observed,
+            classifications,
+            noNetwork: true,
+          }),
         'info',
       );
     },

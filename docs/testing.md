@@ -17,6 +17,37 @@ Tests are discovered only under `extensions/**/*.test.ts`. Worker concurrency is
 capped at two (or the available CPU count if lower) because each isolated worker
 loads Pi SDK/catalog modules. File isolation and timeout limits remain unchanged.
 
+## Check 0.26 behavior offline
+
+From a checkout with the locked dependencies, use these focused gates:
+
+```sh
+npm test -- documentation decision-matrix evaluation-026
+npm test -- engine switch-policy economics provider-classifier-circuit
+npm test -- commands index.test ui/inspector observability
+```
+
+- [Profile checks](examples/router-026/README.md) validate user configuration,
+  exact catalog IDs, image limits, and history isolation. The Auto fixture uses
+  scripted advice with the real selector, not a paid classifier. Built-in
+  catalog coverage depends on the Pi version.
+- [Evidence tools and classifier corpus](testing/evaluation-026/README.md)
+  cover offline conversion, dry-run costs and scripted multilingual answers.
+  The CLI never makes a live call. The separately callable opt-in probe is not
+  a test requirement and can incur fees.
+- [Decision replay and local benchmark](testing/router-replay.md) use the
+  production selector. The benchmark includes snapshot capture, not matrix
+  construction, pricing, rendering, generation or classifier transport. Use
+  synthetic fixtures; do not commit session data or real replay exports.
+
+For a local inspector check, use an isolated offline Pi home with the checkout
+and synthetic providers only. Compare **Now → Candidates** with **Routes →
+Evidence** and **Usage → Decisions**. Check Shadow versus Table call counts,
+then switch engines and confirm old captures disappear. Test a queued effort
+collision, a provider hold that survives **Reset learning**, and narrow and
+wide terminals. Older [native screenshots](testing/router-observability-015-acceptance.md)
+do not verify these controls. See [how to interpret the results](evaluation.md#evaluate-a-routing-policy).
+
 ## Keep fixtures local and isolated
 
 - `extensions/test/fixtures.ts`: model/message builders and stream consumption.

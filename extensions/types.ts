@@ -5,6 +5,10 @@ import type {
   Context,
 } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
+import type { EngineSnapshot } from './engine/snapshot';
+import type { CapabilityRating } from './evidence/capability';
+import type { DecisionObservation } from './observability/records';
+import type { DecisionStats } from './observability/stats';
 
 // Descending routing complexity; all tier iteration and ranking derives here.
 export const ROUTER_TIERS = ['high', 'medium', 'low', 'micro'] as const;
@@ -35,7 +39,35 @@ export type RouterThinkingByProfile = Record<string, RouterThinkingByTier>;
 
 export type EffortCacheSharing = 'shared' | 'separate' | 'unknown';
 
+export const ROUTING_ENGINES = ['table', 'shadow', 'auto'] as const;
+export type RoutingEngine = (typeof ROUTING_ENGINES)[number];
+export type EffortDirection = 'up' | 'down';
+export type Billing = 'plan' | 'credits' | 'unknown';
+export type AutoUse = 'normal' | 'excluded' | 'recovery-only';
+export interface CachePolicy {
+  mode: 'explicit' | 'automatic' | 'disabled' | 'unknown';
+  lifetimeMs?: number | undefined;
+  lookbackRequests?: number | undefined;
+}
+
+export type CapabilityScore =
+  | number
+  | Partial<Record<RouterActivity | 'default', number>>;
+export interface CapabilityEvidence {
+  score: CapabilityScore;
+  outputScale?: number | undefined;
+  source: 'user' | 'local' | 'benchmark';
+  date: string;
+  confidence: number;
+}
+
 export interface ModelDefinition {
+  cache?: CachePolicy | undefined;
+  billing?: Billing | undefined;
+  requiresOwnHistory?: boolean | undefined;
+  autoUse?: Partial<Record<RouterMode, AutoUse>> | undefined;
+  capability?: Partial<Record<ThinkingLevel, CapabilityScore>> | undefined;
+  evidence?: Partial<Record<ThinkingLevel, CapabilityEvidence>> | undefined;
   model: string;
   quotaGroup?: string | undefined;
   effortCacheSharing?: EffortCacheSharing | undefined;
@@ -157,6 +189,8 @@ export interface ModeProvenance {
 }
 
 export interface RouterProfile {
+  engine?: RoutingEngine | undefined;
+  coldCreditCapUsd?: number | undefined;
   effortPolicy?: 'table' | undefined;
   /** Runtime-only explicit null/use-tier ownership; never accepted as a JSON field. */
   activityResets?:
@@ -185,6 +219,12 @@ export interface RouterProfile {
 export type StatusLineMode = 'compact' | 'detailed';
 
 export interface RouterSwitchPolicy {
+  stability?: boolean | undefined;
+  minDwellRequests?: number | undefined;
+  upgradeVotes?: number | undefined;
+  downgradeVotes?: number | undefined;
+  downgradeMass?: number | undefined;
+  returnRule?: 'off' | 'shadow' | 'apply' | undefined;
   horizonRequests: number;
   costSensitivity: number;
   strongAdviceConfidence: number;
@@ -412,6 +452,15 @@ export interface CacheCostShadow {
 
 /** Last terminal attempt's counters; reported cost sums all observed attempts. */
 export interface GenerationDiagnostics {
+  /** Exact delegated model declaration, including a fallback when known. */
+  billing?: Billing | undefined;
+  /** Did a quota hold exclude a route or skip an attempt on this request? */
+  quotaHeld?: boolean | undefined;
+  /** Explicit user effort override in effect on the delegated attempt. */
+  effortOverride?: boolean | undefined;
+  /** A differing provider response ID is not an authorized route. */
+  reportedModel?: string | undefined;
+  modelMismatch?: boolean | undefined;
   /** The physical effort passed to Pi, not proof of a transmitted or served value. */
   delegatedThinking?: ThinkingLevel | undefined;
   /** SDK message field, which the host may stamp locally; not backend attestation. */
@@ -472,11 +521,17 @@ export const PROMPT_CONTROL_OUTCOMES = [
   'safeguard',
 ] as const;
 export interface PromptControl {
+  /** Absent for an ordinary first-word control. */
+  source?: 'queue' | 'keyword-over-queue';
   keyword: PromptKeyword;
   outcome: (typeof PROMPT_CONTROL_OUTCOMES)[number];
 }
 
 export interface RoutingDecision {
+  /** Runtime-only, omitted by the state allowlist. */
+  engine?: EngineSnapshot | undefined;
+  /** Retained diagnostics only; never a live selection or learning input. */
+  observation?: DecisionObservation | undefined;
   /** Allowlisted diagnostic; saved decisions never authorize a prompt control. */
   promptControl?: PromptControl | undefined;
   /** Classifier terminal observation only; never an observed generation. */
@@ -516,7 +571,7 @@ export interface RoutingDecision {
   isClassifier?: boolean | undefined;
   isFallback?: boolean | undefined;
   isBudgetForced?: boolean | undefined;
-  /** Every model in the generation chain failed; no content was produced. */
+  /** No successful terminal generation, including an error after visible content. */
   isGenerationFailed?: boolean | undefined;
 }
 
@@ -633,6 +688,9 @@ export interface RouterUIControlTransaction {
   changes: readonly RouterUIControlChange[];
 }
 export interface RouterUIRoute {
+  /** Only the live, registered response ID. Retained decisions preserve mismatch alone. */
+  reportedModel?: string | undefined;
+  modelMismatch?: boolean | undefined;
   activity?: RouterActivity | undefined;
   routeCell?: RouterActivity | undefined;
   tier: RouterTier;
@@ -671,12 +729,21 @@ export interface RouterUIRouteCellState {
   thinking?: ThinkingLevel | undefined;
   fallbacks: readonly string[];
 }
+export interface RouterUIRouteMetadata {
+  billing: Billing;
+  cache: CachePolicy['mode'];
+  sharing: EffortCacheSharing;
+  autoUse: AutoUse;
+  ownHistory: boolean;
+  rating: CapabilityRating | undefined;
+}
 export type RouterUIRoutePreference = {
   mode: ResolvedMode;
 } & (
   | {
       status: 'eligible';
       route: Readonly<RoutePair>;
+      metadata?: RouterUIRouteMetadata | undefined;
       lever: ModeLever;
       sourceTier: RouterTier;
       bypass?: 'pin' | 'effort' | 'activity-off' | undefined;
@@ -740,6 +807,9 @@ export interface RouterUIAdviceObservation {
   costUsd?: number | undefined;
 }
 export interface RouterUIHistoryEntry {
+  /** A different profile generated between these two profile-filtered rows. */
+  afterGap?: boolean;
+  failed?: boolean | undefined;
   reason?: RoutingReasonCode | undefined;
   reviewOnly?: boolean | undefined;
   actual?: RouterUIRoute | undefined;
@@ -766,11 +836,12 @@ export const ROUTER_UI_POLICY_CONTROLS = {
   Record<keyof RouterUIControls, keyof RouterSwitchPolicy>
 >;
 export type RouterUIPolicyControl = keyof typeof ROUTER_UI_POLICY_CONTROLS;
-export type RouterUIPolicySource = 'config' | 'mode' | 'session';
+export type RouterUIPolicySource = 'config' | 'profile' | 'mode' | 'session';
 /** A pin bypasses the whole mode; an effort override, only the listed tiers. */
 export type RouterModeBypass = 'pin' | readonly RouterTier[];
 /** Presentation only: no credentials, transcript text or remote explanations. */
 export interface RouterUISnapshot {
+  runtime?: RouterRuntimeView | undefined;
   profile: string;
   lifecycle: RouterUILifecycle;
   promptControl?: PromptControl | undefined;
@@ -792,6 +863,8 @@ export interface RouterUISnapshot {
   loggingEnabled: boolean;
   mode: ResolvedMode;
   modeBypass?: RouterModeBypass | undefined;
+  policy?: Readonly<RouterSwitchPolicy> | undefined;
+  coldCreditCapUsd?: number | undefined;
   /** Where each shown switch-policy control value comes from. */
   policySources: Readonly<Record<RouterUIPolicyControl, RouterUIPolicySource>>;
   controls: Readonly<RouterUIControls>;
@@ -799,11 +872,19 @@ export interface RouterUISnapshot {
   pendingRoutes?: boolean | undefined;
   eligible: Readonly<Partial<Record<RouterTier, RouterUIRoute>>>;
   activityRouting: ActivityRouting;
+  genericRoutes?:
+    | readonly {
+        tier: RouterTier;
+        configured: RouterUIRouteCellState;
+        preferred: RouterUIRoutePreference;
+      }[]
+    | undefined;
   activityCells: readonly RouterUIActivityCell[];
   activityPreset?: string | undefined;
   routeCells: readonly RouterUIRouteCell[];
   privacy: {
     advisorEnabled: boolean;
+    context?: Readonly<ClassifierContextConfig> | undefined;
     approvedModels: readonly string[];
     /** Public host capability only; not backend-login attestation. */
     auth: 'available' | 'unavailable' | 'unknown';
@@ -822,10 +903,18 @@ export interface RouterUIComparison {
   model: string;
   yourUsd: number;
   routedUsd: number;
-  /** Replies with both tokens and a known routed cost. */
+  /** Matched single-attempt replies priced on both sides. */
   replies: number;
 }
+export type RouterUIDiagnostic =
+  | 'decisions'
+  | 'candidates'
+  | 'cache'
+  | 'evidence';
 export interface RouterUIAdapters {
+  diagnostics?: (topic: RouterUIDiagnostic) => readonly string[];
+  /** Bound to the owner, branch lifecycle and profile that opened this view. */
+  runtimeActions?: RouterRuntimeActions | undefined;
   getSnapshot: () => RouterUISnapshot;
   /** Atomically compare all before values; reject conflicts; queue next-user-turn controls. */
   applyControls: (
@@ -856,7 +945,44 @@ export interface RouterUIPendingControls {
   /** Policy layers at queue time; policy edits conflict only when these change, not the mode. */
   policyLayers: string;
 }
-export interface RouterUIRuntimeState {
+/** Runtime only; the deadline can be infinite for an unresolved billing block. */
+export interface RouterHold {
+  /** Untagged scopes are not trusted model identities for display. */
+  scopeType?: 'model' | 'shared';
+  scope: string;
+  kind: 'capacity' | 'quota' | 'billing';
+  until: number;
+  resetKnown: boolean;
+  streak: number;
+}
+
+export interface RouterRuntimeObservations {
+  readonly activeHolds: readonly RouterHold[];
+  readonly decisionStats: DecisionStats;
+  readonly replaySize: number;
+}
+
+export interface RouterRuntimeView extends RouterRuntimeObservations {
+  readonly engine: RoutingEngine;
+  readonly engineSource: 'session' | 'profile' | 'default';
+  readonly queuedEffort: EffortDirection | undefined;
+  readonly lastEngine: EngineSnapshot | undefined;
+}
+
+export interface RouterRuntimeActions {
+  /** False means the view is stale or the action is unavailable. */
+  setEngine: (engine: RoutingEngine | undefined) => boolean;
+  setEffort: (action: EffortDirection | 'cancel') => boolean;
+  resetCache: () => boolean;
+  /** Explicit user action only. Throws a value-free error on failure. */
+  exportReplay: (path: string) => number;
+}
+
+export interface RouterUIRuntimeState
+  extends Partial<RouterRuntimeObservations> {
+  engineOverride?: RoutingEngine | undefined;
+  readonly queuedEffort?: EffortDirection | undefined;
+  readonly resetProviderLearning?: (() => void) | undefined;
   currentConfig: RouterConfig;
   readonly accumulatedCost?: number | undefined;
   readonly selectedProfile: string | undefined;

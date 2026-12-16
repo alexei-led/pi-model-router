@@ -1,16 +1,64 @@
+import type {
+  SessionBeforeCompactEvent,
+  SessionCompactEvent,
+} from '@earendil-works/pi-coding-agent';
 import { MAX_TURN_CACHE_ENTRIES } from './constants';
+import type { OmittedAttempt } from './context';
 import { isRouterActivity } from './domain';
 import type { EscalationState } from './escalation';
+import { createClassifierCircuit } from './privacy/classifier-circuit';
+import { createProviderLearning, opaqueId } from './provider-learning';
 import type {
   AdvisorConfig,
   ClassifierRequest,
   ClassifierResult,
   ClassifierTextExcerpt,
+  PromptControl,
   RouteCandidate,
   RoutePlan,
   RouterConfig,
+  RouterProfile,
   RoutingDecision,
 } from './types';
+
+interface ControlScope {
+  owner: string;
+  entryId: string;
+  tailId: string;
+  config: RouterConfig;
+  profile: RouterProfile;
+  branch: readonly string[];
+  omitted: OmittedAttempt | undefined;
+}
+
+interface ControlRetry {
+  epoch: number;
+  tailId: string;
+  config: RouterConfig;
+  profile: RouterProfile;
+  length: number;
+  ancestry: string;
+  count: number;
+  errorDigest: string;
+  intent: Omit<PromptControl, 'outcome'>;
+  compaction?: { attemptId: string; editId: string; id: string };
+}
+
+interface PendingOverflow {
+  owner: string;
+  key: string;
+  retry: ControlRetry;
+  started?: { attemptId: string; editId: string; signal: AbortSignal };
+}
+
+export interface ControlClaim {
+  retry: ControlRetry['intent'] | undefined;
+  onControlFailure: (
+    control: PromptControl,
+    error: string,
+    overflow: boolean,
+  ) => void;
+}
 
 interface ContinuationRecord {
   plan: RoutePlan;
@@ -51,7 +99,7 @@ interface BackgroundReview {
 }
 
 interface ClassifierFlight {
-  config: AdvisorConfig;
+  config: RouterConfig;
   promise: Promise<ClassifierResult>;
   controller: AbortController;
   waiters: number;
@@ -75,6 +123,12 @@ export interface GoalScope {
 }
 
 export interface ProviderTurnCache {
+  readonly learning: ReturnType<typeof createProviderLearning>;
+  /** Only a newer generation, not a waiting caller or learning reset, retires the writer. */
+  beginStream: () => {
+    beginGeneration: () => void;
+    isLatest: () => boolean;
+  };
   beginGoal: (
     turn: string | undefined,
     previousTurn: string | undefined,
@@ -91,7 +145,7 @@ export interface ProviderTurnCache {
   deleteContinuation: (turn: string) => void;
   rememberContinuation: (record: ContinuationRecord) => void;
   hasAdvisedDecision: (turn: string) => boolean;
-  deleteAdvisedDecision: (turn: string) => void;
+  deleteAdvisedDecision: (turn: string, config: RouterConfig) => void;
   rememberAdvisedDecision: (
     turn: string,
     decision: RoutingDecision,
@@ -105,12 +159,24 @@ export interface ProviderTurnCache {
     config: RouterConfig,
     plans: readonly RoutePlan[],
   ) => { decision: RoutingDecision; plan: RoutePlan } | undefined;
+  claimControlUser: (scope: ControlScope) => ControlClaim | false;
+  onCompaction: (
+    event:
+      | Pick<
+          SessionBeforeCompactEvent,
+          'type' | 'reason' | 'willRetry' | 'branchEntries' | 'signal'
+        >
+      | SessionCompactEvent
+      | undefined,
+    owner: string,
+  ) => void;
   requestCount: (turn: string) => number;
   takeReview: (
     turn: string,
     stamp: ReviewStamp,
   ) => ClassifierResult | undefined;
   clearReviewsExcept: (turn: string | undefined) => void;
+  cancelReview: (turn: string, requestCount: number) => void;
   startReview: (
     turn: string,
     stamp: ReviewStamp,
@@ -120,9 +186,10 @@ export interface ProviderTurnCache {
   escalation: () => EscalationState;
   setEscalation: (state: EscalationState) => void;
   dispose: () => void;
+  readonly classifierCircuit: ReturnType<typeof createClassifierCircuit>;
   startClassifier: (
     key: string,
-    config: AdvisorConfig,
+    config: RouterConfig,
     request: ClassifierRequest,
     run: (request: ClassifierRequest) => Promise<ClassifierResult>,
   ) => ClassifierFlightLease;
@@ -175,12 +242,13 @@ export const waitForAbortable = async <T>(
 const startClassifierFlight = (
   pending: Map<string, ClassifierFlight>,
   key: string,
-  config: AdvisorConfig,
+  config: RouterConfig,
   request: ClassifierRequest,
   run: (request: ClassifierRequest) => Promise<ClassifierResult>,
 ): ClassifierFlightLease => {
   const existing = pending.get(key);
   const shared = existing?.config === config;
+  if (!shared) existing?.controller.abort();
   const controller = shared ? existing.controller : new AbortController();
   const flight: ClassifierFlight = shared
     ? existing
@@ -216,9 +284,16 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
   const continuations = new Map<string, ContinuationRecord>();
   const advisedTurns = new Map<string, AdvisedTurnRecord>();
   const pendingClassifierFlights = new Map<string, ClassifierFlight>();
+  const classifierCircuit = createClassifierCircuit();
+  const learning = createProviderLearning();
+  let classifierOwner: string | undefined;
   const turnRequests = new Map<string, number>();
+  const controlUsers = new Map<string, ControlRetry | null>();
+  let overflow: PendingOverflow | undefined;
   const reviews = new Map<string, BackgroundReview>();
   let escalation: EscalationState = {};
+  let streamEpoch = 0;
+  let generationEpoch = 0;
   let goalEpoch = 0;
   let goal:
     | {
@@ -241,7 +316,26 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
   };
 
   return {
+    learning,
+    classifierCircuit,
+    beginStream: () => {
+      const epoch = ++streamEpoch;
+      let generating = false;
+      return {
+        beginGeneration: () => {
+          generating = true;
+          // Advice can finish out of order; never let a late waiter reclaim publication.
+          generationEpoch = Math.max(generationEpoch, epoch);
+        },
+        isLatest: () => epoch === (generating ? generationEpoch : streamEpoch),
+      };
+    },
     beginGoal: (turn, previousTurn, owner, branch, profile, config) => {
+      if (classifierOwner !== owner) {
+        classifierCircuit.reset();
+        escalation = {};
+        classifierOwner = owner;
+      }
       goalEpoch += 1;
       const compatible =
         !!turn &&
@@ -294,7 +388,9 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
     rememberContinuation: (record) =>
       rememberBounded(continuations, record.turn, record),
     hasAdvisedDecision: (turn) => advisedTurns.has(turn),
-    deleteAdvisedDecision: (turn) => advisedTurns.delete(turn),
+    deleteAdvisedDecision: (turn, config) => {
+      if (advisedTurns.get(turn)?.config === config) advisedTurns.delete(turn);
+    },
     rememberAdvisedDecision: (turn, decision, policy, config, plan) =>
       rememberBounded(advisedTurns, turn, { policy, config, decision, plan }),
     reusableAdvisedDecision: (turn, policy, config, plans) => {
@@ -321,6 +417,100 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
           timestamp: Date.now(),
         },
         plan: record.plan,
+      };
+    },
+    // Summarization may issue multiple router streams. Only a matched pair of
+    // native overflow events can advance the claim past those streams.
+    onCompaction: (event, owner) => {
+      const pending = overflow;
+      overflow = undefined;
+      if (
+        !pending ||
+        pending.owner !== owner ||
+        event?.reason !== 'overflow' ||
+        event.willRetry !== true
+      )
+        return;
+      if (event.type === 'session_before_compact') {
+        const edit = event.branchEntries.at(-1);
+        if (
+          !pending.started &&
+          pending.retry.epoch === streamEpoch &&
+          event.signal?.aborted === false &&
+          edit?.type === 'context_edit' &&
+          edit.replacement === null
+        ) {
+          pending.started = {
+            attemptId: edit.targetId,
+            editId: edit.id,
+            signal: event.signal,
+          };
+          overflow = pending;
+        }
+        return;
+      }
+      const started = pending.started;
+      if (!started || started.signal.aborted) return;
+      rememberBounded(controlUsers, pending.key, {
+        ...pending.retry,
+        epoch: streamEpoch,
+        compaction: {
+          attemptId: started.attemptId,
+          editId: started.editId,
+          id: event.compactionEntry.id,
+        },
+      });
+    },
+    // A trailing custom message can change the turn digest without a new user.
+    claimControlUser: ({
+      owner,
+      entryId,
+      tailId,
+      branch,
+      config,
+      profile,
+      omitted,
+    }) => {
+      const key = JSON.stringify([owner, entryId]);
+      const previous = controlUsers.get(key);
+      if (omitted) {
+        // Only Pi's next dispatch with one newly omitted failed attempt can
+        // reuse the intent. Never release the native claim for a duplicate.
+        if (
+          !previous ||
+          previous.epoch + 1 !== streamEpoch ||
+          previous.compaction?.id !== omitted.compaction?.id ||
+          previous.compaction?.editId !== omitted.compaction?.editId ||
+          (previous.compaction &&
+            previous.compaction.attemptId !== omitted.id) ||
+          previous.tailId !== tailId ||
+          previous.config !== config ||
+          previous.profile !== profile ||
+          previous.count + 1 !== omitted.count ||
+          previous.errorDigest !== opaqueId(omitted.message.errorMessage) ||
+          branch.indexOf(omitted.id) < previous.length ||
+          opaqueId(branch.slice(0, previous.length)) !== previous.ancestry
+        )
+          return false;
+      } else if (previous !== undefined) return false;
+      rememberBounded(controlUsers, key, null);
+      return {
+        retry: previous?.intent,
+        onControlFailure: ({ keyword, source }, error, isOverflow) => {
+          const retry = {
+            epoch: streamEpoch,
+            tailId,
+            config,
+            profile,
+            length: branch.length,
+            ancestry: opaqueId(branch),
+            count: omitted?.count ?? 0,
+            errorDigest: opaqueId(error),
+            intent: { keyword, ...(source ? { source } : {}) },
+          };
+          if (!isOverflow) rememberBounded(controlUsers, key, retry);
+          else if (!previous?.compaction) overflow = { owner, key, retry };
+        },
       };
     },
     requestCount: (turn) => {
@@ -384,6 +574,13 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
       }
       return review.result;
     },
+    cancelReview: (turn, requestCount) => {
+      const review = reviews.get(turn);
+      if (review?.startedAtRequest === requestCount) {
+        review.controller.abort();
+        reviews.delete(turn);
+      }
+    },
     clearReviewsExcept: (turn) => {
       for (const [key, review] of reviews)
         if (key !== turn) {
@@ -432,6 +629,9 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
       );
     },
     dispose: () => {
+      learning.reset();
+      classifierCircuit.reset();
+      classifierOwner = undefined;
       for (const flight of pendingClassifierFlights.values())
         flight.controller.abort();
       for (const review of reviews.values()) review.controller.abort();
@@ -440,8 +640,11 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
       continuations.clear();
       advisedTurns.clear();
       turnRequests.clear();
+      controlUsers.clear();
+      overflow = undefined;
       escalation = {};
       goal = undefined;
+      generationEpoch = ++streamEpoch;
       goalEpoch += 1;
     },
     escalation: () => escalation,

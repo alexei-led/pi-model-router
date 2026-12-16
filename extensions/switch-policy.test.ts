@@ -193,6 +193,31 @@ describe('adaptive switch economics', () => {
     expect(promoted.diagnostic.confidenceOverride).toBe(true);
   });
 
+  it('does not reuse counters attributed to an ambiguous substitution', () => {
+    const result = evaluateSwitch({
+      current: pair('test/current', 'low'),
+      proposed: pair('test/cheap', 'high'),
+      currentModel: current,
+      proposedModel: cheap,
+      config: normalizeConfig({}).config,
+      contextTokens: 100000,
+      outputTokens: 2000,
+      adviceConfidence: 0.8,
+      previousGeneration: {
+        transition: 'initial',
+        modelMismatch: true,
+        contextTruncated: false,
+        attempts: 1,
+        inputTokens: 0,
+        cacheReadTokens: 100000,
+        cacheWriteTokens: 0,
+        outputTokens: 2000,
+      },
+    });
+    expect(result.diagnostic.reason).toBe('cost-unknown');
+    expect(result.diagnostic.stayUsd).toBeUndefined();
+  });
+
   it('prices freshly written cache as part of the next reusable-prefix scenario', () => {
     const next = evaluateSwitch({
       current: pair('test/current', 'low'),
@@ -237,5 +262,99 @@ describe('adaptive switch economics', () => {
       effortCacheSharing: 'shared',
     });
     expect(result.diagnostic.reason).not.toBe('effort-cache-shared');
+  });
+});
+
+describe('evaluateSwitch with live economics', () => {
+  const base = {
+    current: pair('test/current', 'low'),
+    proposed: pair('test/cheap', 'high'),
+    currentModel: current,
+    proposedModel: cheap,
+    contextTokens: 100_000,
+    outputTokens: 2000,
+    adviceConfidence: 0.8,
+    economics: {
+      current: {
+        cache: { mode: 'explicit' },
+        reuse: { readTokens: 100_000, returnLossTokens: 100_000 },
+      },
+      proposed: { cache: { mode: 'explicit' } },
+    },
+  } as const;
+  const policy = {
+    horizonRequests: 5,
+    costSensitivity: 1,
+    strongAdviceConfidence: 0.9,
+    escalationHoldTurns: 2,
+  };
+  const config: RouterConfig = { profiles: {}, switchPolicy: policy };
+
+  it('returns shadow details separately and only holds for a return on explicit apply', () => {
+    const shadow = evaluateSwitch({ ...base, config });
+    expect(shadow.accepted).toBe(true);
+    expect(shadow.estimate?.returnPenaltyUsd).toBeCloseTo(1.15, 10);
+    expect(shadow.diagnostic.switchUsd).toBeCloseTo(0.258 + 4 * 0.028, 10);
+    const apply: RouterConfig = {
+      ...config,
+      switchPolicy: { ...policy, returnRule: 'apply' },
+    };
+    const held = evaluateSwitch({ ...base, config: apply });
+    expect(held.accepted).toBe(false);
+    expect(held.diagnostic.reason).toBe('cost-held');
+    expect(held.diagnostic.switchUsd).toBeCloseTo(0.258 + 4 * 0.028 + 1.15, 10);
+    expect(
+      evaluateSwitch({ ...base, config: apply, adviceConfidence: 0.9 })
+        .diagnostic.reason,
+    ).toBe('strong-advice');
+  });
+
+  it('uses the lower stay scenario for both the review allowance and diagnostics with unknown cache', () => {
+    const result = evaluateSwitch({
+      ...base,
+      config,
+      proposedModel: model('other', { cost: current.cost }),
+      economics: { current: {}, proposed: base.economics.proposed },
+    });
+    expect(result.diagnostic.reason).toBe('cost-held');
+    expect(result.diagnostic.stayUsd).toBeCloseTo(5 * 0.14, 10);
+    expect(result.diagnostic.incrementalUsd).toBeCloseTo(1.15, 10);
+    expect(result.diagnostic.steadyDeltaUsd).toBeCloseTo(0, 10);
+    expect(result.estimate?.horizonDeltaUsd).toBe(
+      result.diagnostic.incrementalUsd,
+    );
+  });
+
+  it('does not fall through to legacy prices for an unsupported explicit write tariff', () => {
+    const proposedModel = model('cheap', {
+      cost: { ...cheap.cost, cacheWrite: 0 },
+    });
+    const decision = evaluateSwitch({ ...base, config, proposedModel });
+    expect(decision.accepted).toBe(true);
+    expect(decision.diagnostic.reason).toBe('cost-unknown');
+    expect(decision.estimate).toBeUndefined();
+  });
+
+  it('preserves effort-only sharing semantics, but prices explicitly separate scopes', () => {
+    const proposal = {
+      ...base,
+      config,
+      proposedModel: current,
+      proposed: pair('test/current', 'high'),
+    };
+    const bySharing = (effortCacheSharing: 'shared' | 'separate' | 'unknown') =>
+      evaluateSwitch({
+        ...proposal,
+        economics: {
+          ...base.economics,
+          current: { ...base.economics.current, effortCacheSharing },
+        },
+      });
+    expect(bySharing('shared').diagnostic.reason).toBe('effort-cache-shared');
+    expect(bySharing('unknown').diagnostic.reason).toBe('effort-cache-unknown');
+    expect(bySharing('separate').diagnostic.reason).toBe('cost-held');
+    expect(
+      evaluateSwitch({ ...proposal, proposed: base.current }).diagnostic.reason,
+    ).toBe('same-route');
   });
 });

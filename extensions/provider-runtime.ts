@@ -1,24 +1,33 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
-import type {
-  Api,
-  AssistantMessage,
-  AssistantMessageEventStream,
-  Context,
-  Model,
-  SimpleStreamOptions,
+import {
+  type Api,
+  type AssistantMessage,
+  type AssistantMessageEventStream,
+  type Context,
+  isContextOverflow,
+  type Model,
+  type SimpleStreamOptions,
+  type UserMessage,
 } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { notificationMessageIndices } from './context';
+import { notificationMessageIndices, promptControlUser } from './context';
+import type { EffortClaim } from './effort-queue';
 import { modeForProfile } from './modes';
 import type { ProviderHolds } from './provider-failover';
-import type { GenerationOutcome } from './provider-generation';
-import { runGenerationAttempts } from './provider-generation';
+import {
+  type GenerationOutcome,
+  isProviderAbort,
+  runGenerationAttempts,
+} from './provider-generation';
+import { branchIds } from './provider-learning';
 import {
   createRouterRequestIdentity,
   prepareRouterRequest,
+  type RequestScope,
 } from './provider-request';
 import type { ProviderTurnCache } from './provider-turns';
+import { snapshotDecision } from './state';
 import type {
   RouterConfig,
   RouterMode,
@@ -26,8 +35,9 @@ import type {
   RouterRequestObservation,
   RouterThinkingByProfile,
   RoutingDecision,
+  RoutingEngine,
 } from './types';
-import { modelChangeNotice } from './ui/notices';
+import { modelChangeNotice, queuedEffortNotice } from './ui/notices';
 
 const REGISTRY_WAIT_TIMEOUT_MS = 5000;
 const REGISTRY_WAIT_INITIAL_DELAY_MS = 50;
@@ -43,7 +53,15 @@ type RequestContext = {
     Partial<Pick<ExtensionContext['ui'], 'notify'>>;
 };
 
-interface ProviderStreamState {
+export interface ProviderControls {
+  readonly engineOverride?: RoutingEngine | undefined;
+  readonly engineRevision?: number | undefined;
+  readonly takeQueuedEffort?:
+    | ((user: UserMessage, profile: string) => EffortClaim)
+    | undefined;
+}
+
+interface ProviderStreamState extends ProviderControls {
   readonly requestEpoch?: number;
   readonly ownerSignal?: AbortSignal;
   readonly currentModelRegistry: ExtensionContext['modelRegistry'] | undefined;
@@ -68,6 +86,7 @@ interface ProviderStreamActions {
 }
 
 interface RouterStreamInput {
+  recordReplay?: ((decision: RoutingDecision) => void) | undefined;
   registrationSignal?: AbortSignal;
   registrationEpoch?: number;
   model: Model<Api>;
@@ -78,6 +97,12 @@ interface RouterStreamInput {
   actions: ProviderStreamActions;
   cache: ProviderTurnCache;
   holds: ProviderHolds;
+}
+
+interface ActiveRouterStreamInput extends RouterStreamInput {
+  isCurrent: () => boolean;
+  beginGeneration: () => void;
+  isLatestStream: () => boolean;
 }
 
 interface PreparedStreamRequest {
@@ -112,10 +137,11 @@ export const waitForRegistry = async (
 };
 
 const prepareStreamRequest = async (
-  input: RouterStreamInput,
-  onTurnIdentified: (turn: string | undefined) => void,
+  input: ActiveRouterStreamInput,
+  onTurnIdentified: (turn: string, config: RouterConfig) => void,
 ): Promise<PreparedStreamRequest> => {
   const { model, context, options, state, cache } = input;
+  const { takeQueuedEffort } = state;
   const registry = await waitForRegistry(
     state,
     state.registryTimeoutMs,
@@ -154,12 +180,48 @@ const prepareStreamRequest = async (
       (_message, index) => !notifications.includes(index),
     ),
   };
-  const branch = entries
-    .filter(
-      (entry) => entry.type !== 'custom' || entry.customType !== 'router-state',
-    )
-    .map((entry) => entry.id);
+  const branch = branchIds(entries);
   const owner = extensionContext?.sessionManager.getSessionId?.();
+  const { engineRevision } = state;
+  const controls = JSON.stringify([
+    pinnedTier,
+    thinkingOverrides,
+    config.maxSessionBudget,
+  ]);
+  const entryCount = entries.length;
+  const isNativeRequestCurrent = (scope: RequestScope = 'policy') => {
+    if (
+      !input.isCurrent() ||
+      (scope === 'completion' && !input.isLatestStream()) ||
+      !state.routerEnabled ||
+      state.selectedProfile !== model.id
+    )
+      return false;
+    if (
+      scope === 'policy' &&
+      (state.engineRevision !== engineRevision ||
+        controls !==
+          JSON.stringify([
+            state.pinnedTierByProfile[model.id],
+            state.thinkingByProfile[model.id],
+            state.currentConfig.maxSessionBudget,
+          ]))
+    )
+      return false;
+    const manager = state.lastExtensionContext?.sessionManager;
+    if (owner !== manager?.getSessionId?.()) return false;
+    const liveEntries = manager?.getBranch() ?? [];
+    if (
+      liveEntries
+        .slice(entryCount)
+        .some(
+          (entry) => entry.type === 'message' && entry.message?.role === 'user',
+        )
+    )
+      return false;
+    const current = branchIds(liveEntries);
+    return branch.every((id, index) => current[index] === id);
+  };
   const sessionId = owner ?? options?.sessionId;
   const identity = createRouterRequestIdentity(
     routingContext,
@@ -167,7 +229,7 @@ const prepareStreamRequest = async (
     branch,
     owner,
   );
-  onTurnIdentified(identity.turn);
+  if (identity.turn) onTurnIdentified(identity.turn, config);
   const modeFor = (current: RouterConfig) =>
     modeForProfile(current, model.id, state.modeOverride);
   const request = await prepareRouterRequest({
@@ -175,24 +237,49 @@ const prepareStreamRequest = async (
     profile,
     config,
     getCurrentConfig: () => state.currentConfig,
+    isNativeRequestCurrent,
     context,
     notificationIndices: notifications,
+    getControlUser: () =>
+      promptControlUser(
+        context,
+        state.lastExtensionContext?.sessionManager.getBranch() ?? entries,
+        notifications,
+      ),
     registry,
     identity,
     ...(pinnedTier ? { pinnedTier } : {}),
     ...(thinkingOverrides ? { thinkingOverrides } : {}),
     mode: modeFor(config),
     getCurrentMode: () => modeFor(state.currentConfig),
+    engineRevision,
+    ...(takeQueuedEffort
+      ? {
+          takeQueuedEffort: (user: UserMessage) =>
+            takeQueuedEffort(user, model.id),
+        }
+      : {}),
+    getCurrentEngine: () => state.engineOverride ?? profile.engine ?? 'table',
+    cacheRetention: options?.cacheRetention,
+    holds: input.holds,
     accumulatedCost: state.accumulatedCost,
     lastDecision: state.lastDecision,
     ...(options?.signal ? { signal: options.signal } : {}),
     cache,
+    recordReplay: input.recordReplay,
     onReview: (decision) => {
+      if (!isNativeRequestCurrent() || state.currentConfig !== config) return;
       input.actions.recordDebugDecision(decision);
       input.actions.persistState();
       input.actions.updateStatus();
     },
   });
+  if (
+    !isNativeRequestCurrent() ||
+    state.currentConfig !== config ||
+    config.profiles[model.id] !== profile
+  )
+    throw new DOMException('Router request superseded', 'AbortError');
   return { request, registry };
 };
 
@@ -209,6 +296,9 @@ const runGeneration = async (
   observe({ stage: 'selected', decision });
   try {
     const context = state.lastExtensionContext;
+    const skipped =
+      !request.toolContinuation && queuedEffortNotice(decision.promptControl);
+    if (skipped) context?.ui.notify?.(skipped, 'warning');
     const notice = modelChangeNotice(previousDecision, decision);
     if (notice && context?.mode === 'tui') context.ui.notify?.(notice, 'info');
   } catch {
@@ -265,7 +355,7 @@ const runGeneration = async (
   });
 };
 
-const startStream = (input: RouterStreamInput): void => {
+const startStream = (input: ActiveRouterStreamInput): void => {
   const { model, options, stream, actions, cache } = input;
   let observer: ((event: RouterRequestObservation) => void) | undefined;
   try {
@@ -283,25 +373,65 @@ const startStream = (input: RouterStreamInput): void => {
 
   void (async () => {
     let partialMessage: AssistantMessage | undefined;
-    let activeTurn: string | undefined;
+    let discardAdvice: (() => void) | undefined;
     let generationSucceeded = false;
+    let generationAborted = false;
+    let discardLearning: (() => void) | undefined;
     let persistenceCompleted = false;
     try {
-      const prepared = await prepareStreamRequest(input, (turn) => {
-        activeTurn = turn;
+      const prepared = await prepareStreamRequest(input, (turn, config) => {
+        discardAdvice = () => {
+          if (input.isLatestStream()) cache.deleteAdvisedDecision(turn, config);
+        };
       });
+      discardLearning = prepared.request.discard;
+      options?.signal?.throwIfAborted();
+      if (!input.isCurrent())
+        throw new DOMException('Router request superseded', 'AbortError');
+      input.beginGeneration();
+      const previousDecision = input.state.lastDecision;
       const outcome = await runGeneration(input, prepared, observe);
       generationSucceeded = outcome.generationSucceeded;
+      generationAborted = outcome.generationAborted;
+      const { decision, current, canRecordCompletion } = prepared.request;
+      if (
+        generationAborted ||
+        !canRecordCompletion() ||
+        (!generationSucceeded && !current())
+      ) {
+        if (input.state.lastDecision === decision)
+          input.state.lastDecision = previousDecision;
+      } else {
+        if (!generationSucceeded) decision.isGenerationFailed = true;
+        // A control change can snapshot the decision before the physical reply ends.
+        else if (!current())
+          input.state.lastDecision = snapshotDecision(decision);
+        actions.recordDebugDecision(decision);
+      }
       if (outcome.status === 'failed') {
         partialMessage = outcome.partialMessage;
-        if (outcome.exhausted)
-          actions.recordDebugDecision({
-            ...prepared.request.decision,
-            isGenerationFailed: true,
-          });
+        // Pi alone initiates recovery. Classify the router error Pi will see,
+        // never a physical response or a failure after output.
+        const { onControlFailure } = prepared.request;
+        if (
+          outcome.controlFailure &&
+          !generationAborted &&
+          onControlFailure &&
+          decision.promptControl &&
+          current() &&
+          canRecordCompletion()
+        ) {
+          const error =
+            outcome.error instanceof Error
+              ? outcome.error.message
+              : String(outcome.error);
+          partialMessage = createErrorMessage(model, error);
+          const overflow = isContextOverflow(partialMessage);
+          if (overflow || outcome.controlFailure === 'exhausted')
+            onControlFailure(decision.promptControl, error, overflow);
+        }
         throw outcome.error;
       }
-      actions.recordDebugDecision(prepared.request.decision);
       try {
         actions.persistState();
         persistenceCompleted = true;
@@ -310,7 +440,7 @@ const startStream = (input: RouterStreamInput): void => {
       }
       stream.push(outcome.terminalEvent);
       observe({
-        stage: outcome.generationAborted
+        stage: generationAborted
           ? 'cancelled'
           : outcome.terminalEvent.type === 'done'
             ? 'complete'
@@ -320,8 +450,7 @@ const startStream = (input: RouterStreamInput): void => {
       stream.end();
     } catch (error) {
       const reason =
-        options?.signal?.aborted ||
-        (error instanceof DOMException && error.name === 'AbortError')
+        generationAborted || isProviderAbort(error, options?.signal)
           ? 'aborted'
           : 'error';
       observe({ stage: reason === 'aborted' ? 'cancelled' : 'failed' });
@@ -342,8 +471,10 @@ const startStream = (input: RouterStreamInput): void => {
       });
       stream.end();
     } finally {
-      if (!generationSucceeded && activeTurn)
-        cache.deleteAdvisedDecision(activeTurn);
+      if (!generationSucceeded) {
+        discardLearning?.();
+        discardAdvice?.();
+      }
       try {
         actions.updateStatus();
       } catch {
@@ -371,9 +502,13 @@ export const startRouterProviderStream = (input: RouterStreamInput): void => {
     ownerSignal && input.options?.signal
       ? AbortSignal.any([ownerSignal, input.options.signal])
       : (ownerSignal ?? input.options?.signal);
+  const guard =
+    signal?.aborted || !isCurrent() ? undefined : input.cache.beginStream();
+  const isLatestStream = () => guard?.isLatest() ?? false;
+  const canPublish = () => isCurrent() && isLatestStream();
   const guardedActions: ProviderStreamActions = {
     persistState: () => {
-      if (isCurrent()) input.actions.persistState();
+      if (canPublish()) input.actions.persistState();
     },
     recordDebugDecision: (decision) => {
       if (isCurrent()) input.actions.recordDebugDecision(decision);
@@ -390,11 +525,11 @@ export const startRouterProviderStream = (input: RouterStreamInput): void => {
         input.actions.syncPiThinkingLevel(level);
     },
     beginRequest: (profile) => {
-      const observe = isCurrent()
+      const observe = canPublish()
         ? input.actions.beginRequest?.(profile)
         : undefined;
       return (event) => {
-        if (isCurrent()) observe?.(event);
+        if (canPublish()) observe?.(event);
       };
     },
   };
@@ -413,6 +548,15 @@ export const startRouterProviderStream = (input: RouterStreamInput): void => {
     },
     get thinkingByProfile() {
       return input.state.thinkingByProfile;
+    },
+    get engineRevision() {
+      return input.state.engineRevision;
+    },
+    get takeQueuedEffort() {
+      return input.state.takeQueuedEffort;
+    },
+    get engineOverride() {
+      return input.state.engineOverride;
     },
     get modeOverride() {
       return input.state.modeOverride;
@@ -433,7 +577,7 @@ export const startRouterProviderStream = (input: RouterStreamInput): void => {
       return input.state.lastDecision;
     },
     set lastDecision(value) {
-      if (isCurrent()) input.state.lastDecision = value;
+      if (canPublish()) input.state.lastDecision = value;
     },
     get accumulatedCost() {
       return input.state.accumulatedCost;
@@ -447,6 +591,9 @@ export const startRouterProviderStream = (input: RouterStreamInput): void => {
   };
   startStream({
     ...input,
+    isCurrent,
+    beginGeneration: () => guard?.beginGeneration(),
+    isLatestStream,
     state,
     actions: guardedActions,
     options: { ...input.options, ...(signal ? { signal } : {}) },

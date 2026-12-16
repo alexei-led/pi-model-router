@@ -250,6 +250,40 @@ describe('activity matrix provider routing', () => {
     },
   );
 
+  it('uses the configured history window when seeding a masked runtime goal', async () => {
+    const s = activitySetup();
+    required(required(s.state.currentConfig.advisor).context).previousTurns = 4;
+    const ids = ['root', 'one'];
+    s.state.lastExtensionContext = {
+      sessionManager: {
+        getBranch: () => ids.map((id) => ({ id, type: 'message' })),
+        getSessionId: () => 'native-session',
+      },
+      ui: { setHiddenThinkingLabel: vi.fn() },
+    } as unknown as ExtensionContext;
+    const messages: Context['messages'] = [
+      { role: 'user', timestamp: 1, content: '-----BEGIN PRIVATE KEY-----' },
+      { role: 'user', timestamp: 2, content: 'HIDDEN_ONE' },
+      { role: 'user', timestamp: 3, content: 'HIDDEN_TWO' },
+      { role: 'user', timestamp: 4, content: 'HIDDEN_GOAL' },
+    ];
+    await consume(s.stream({ messages: [...messages] }));
+    ids.push('two');
+    messages.push({
+      role: 'user',
+      timestamp: 5,
+      content: '-----END PRIVATE KEY-----\ncontinue',
+    });
+    await consume(s.stream({ messages }));
+    expect(s.classify.mock.calls[1]?.[1].state.activeGoal).toMatchObject({
+      text: '[masked]',
+    });
+    expect(JSON.stringify(s.classify.mock.calls)).not.toContain('HIDDEN');
+    expect(
+      JSON.stringify(s.delegate.mock.calls[0]?.[1].messages.at(-1)?.content),
+    ).toContain('HIDDEN_GOAL');
+  });
+
   it('drops an ambiguous cross-turn goal and never reuses it on a later request', async () => {
     const s = activitySetup();
     let ids = ['root', 'one'];
@@ -663,6 +697,14 @@ describe('activity matrix provider routing', () => {
     expect((await advance()).model).toBe('code');
     expect(s.state.lastDecision?.proposedRoute).toBeUndefined();
     expect(s.state.lastDecision?.switchCost).toBeUndefined();
+
+    // The native history can supply a response ID absent from the recorded terminal event.
+    await advance();
+    const substituted = await advance();
+    await s.waitForReviews(2);
+    substituted.responseModel = 'substituted';
+    expect((await advance()).model).toBe('docs');
+    expect(s.state.lastDecision?.switchCost?.reason).toBe('cost-unknown');
   });
 
   it('does not let activity abstention override a cost-sensitive hold in an activity-only review', async () => {

@@ -14,9 +14,15 @@ import type {
 import { profileNames, resolveContextWindow, resolveMaxTokens } from './config';
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS } from './constants';
 import { MAX_THINKING_LEVEL, parseCanonicalModelRef } from './domain';
-import { createProviderHolds } from './provider-failover';
-import { startRouterProviderStream } from './provider-runtime';
-import { createProviderTurnCache } from './provider-turns';
+import { createProviderHolds, type ProviderHolds } from './provider-failover';
+import {
+  type ProviderControls,
+  startRouterProviderStream,
+} from './provider-runtime';
+import {
+  createProviderTurnCache,
+  type ProviderTurnCache,
+} from './provider-turns';
 import { availableRoutePairs } from './routing';
 import type {
   RouterConfig,
@@ -50,10 +56,9 @@ const supportsReasoning = (
 
 export const registerRouterProvider = (
   pi: ExtensionAPI,
-  state: {
+  state: ProviderControls & {
     lastRegisteredModels: string;
     disposeProvider?: (() => void) | undefined;
-    clearProviderReviews?: (() => void) | undefined;
     readonly requestEpoch?: number;
     readonly ownerSignal?: AbortSignal;
     readonly currentConfig: RouterConfig;
@@ -66,8 +71,11 @@ export const registerRouterProvider = (
     lastDecision: RoutingDecision | undefined;
     readonly thinkingByProfile: RouterThinkingByProfile;
     readonly pinnedTierByProfile: RouterPinByProfile;
-    /** Session-only `/router mode` override. */
+    /** Session-only overrides; absence restores profile policy. */
     readonly modeOverride?: RouterMode | undefined;
+    getActiveHolds?: ProviderHolds['activeHolds'] | undefined;
+    resetProviderLearning?: (() => void) | undefined;
+    onCompaction?: ProviderTurnCache['onCompaction'] | undefined;
     accumulatedCost: number;
     readonly registryTimeoutMs?: number;
   },
@@ -76,6 +84,7 @@ export const registerRouterProvider = (
     recordDebugDecision: (decision: RoutingDecision) => void;
     updateStatus: (ctx: ExtensionContext) => void;
     syncPiThinkingLevel: (level: ThinkingLevel) => void;
+    beginReplay?: () => ((decision: RoutingDecision) => void) | undefined;
     beginRequest?: (
       profile: string,
     ) => (event: RouterRequestObservation) => void;
@@ -171,7 +180,12 @@ export const registerRouterProvider = (
   registrationSignal.addEventListener('abort', turnCache.dispose, {
     once: true,
   });
-  state.clearProviderReviews = () => turnCache.clearReviewsExcept(undefined);
+  state.getActiveHolds = holds.activeHolds;
+  state.onCompaction = turnCache.onCompaction;
+  state.resetProviderLearning = () => {
+    turnCache.learning.reset();
+    turnCache.clearReviewsExcept(undefined);
+  };
   state.disposeProvider = () => {
     registrationController.abort();
     registrationSignal.removeEventListener('abort', turnCache.dispose);
@@ -189,7 +203,15 @@ export const registerRouterProvider = (
       options?: SimpleStreamOptions,
     ): AssistantMessageEventStream {
       const stream = createAssistantMessageEventStream();
+      let recordReplay: ((decision: RoutingDecision) => void) | undefined;
+      try {
+        if (!registrationSignal.aborted && !options?.signal?.aborted)
+          recordReplay = actions.beginReplay?.();
+      } catch {
+        // A stale observation context must not interrupt generation.
+      }
       startRouterProviderStream({
+        recordReplay,
         registrationSignal,
         ...(registrationEpoch !== undefined ? { registrationEpoch } : {}),
         model,

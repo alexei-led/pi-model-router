@@ -5,7 +5,8 @@ import type {
 } from '@earendil-works/pi-ai';
 import { describe, expect, it, vi } from 'vitest';
 import { createCandidate } from './choice';
-import { runClassifierDetailed } from './classifier';
+import { createClassifierCircuit, runClassifierDetailed } from './classifier';
+import { message, required } from './test/fixtures';
 import type {
   AdvisorConfig,
   ClassifierRegistry,
@@ -1046,4 +1047,261 @@ it('can judge unanchored new-task evidence without inventing an active goal', as
     expect(payload?.state.activeGoal).toBeUndefined();
     expect(payload?.questions.continuity?.type).toBe('choice');
   }
+});
+
+it('masks all classifier state, including external anchors, notifications and nested previous answers', async () => {
+  const current = registry();
+  const input = request({
+    activeGoal: {
+      text: `prior goal apiKey=${'HIDDEN'.repeat(1000)}`,
+      truncated: true,
+    },
+    notificationIndices: [3],
+    context: {
+      messages: [
+        { role: 'user', timestamp: 1, content: 'past token=HIDDEN' },
+        message({
+          content: [
+            { type: 'text', text: 'debug {"request":{"password":"HIDDEN"}}' },
+          ],
+        }),
+        {
+          role: 'user',
+          timestamp: 2,
+          content: 'task\nAuthorization: Basic HIDDEN',
+        },
+        { role: 'user', timestamp: 3, content: 'progress: Bearer HIDDEN' },
+        message({ content: [{ type: 'text', text: 'working ghp_HIDDEN' }] }),
+        ...[false, true].map((isError) => ({
+          role: 'toolResult' as const,
+          toolName: 'test',
+          toolCallId: 'call',
+          timestamp: 4,
+          isError,
+          content: [
+            { type: 'text' as const, text: 'result x-api-key: HIDDEN' },
+          ],
+        })),
+      ],
+    },
+  });
+  const snapshot = structuredClone(input.context);
+  const output = await runClassifierDetailed(
+    {
+      ...config,
+      context: {
+        previousTurns: 1,
+        currentLoopMessages: 8,
+        maxHistoryTokens: 500,
+        maxToolTokens: 500,
+        toolResults: 'recent',
+      },
+    },
+    input,
+    current,
+  );
+  expect(output.diagnostics.outcome).toBe('selected');
+  const payload = vi.mocked(current.classify).mock.calls[0]?.[1];
+  expect(payload?.state.activeGoal).toEqual({
+    text: 'prior goal [masked]',
+    truncated: true,
+  });
+  expect(payload?.state.recentDialogue).toHaveLength(4);
+  expect(payload?.state.recentToolEvidence).toHaveLength(2);
+  expect(JSON.stringify(payload)).not.toContain('HIDDEN');
+  expect(input.context).toEqual(snapshot);
+});
+
+it('does not send credential-shaped model references as option keys or activity routes', async () => {
+  const current = registry();
+  const candidate = createCandidate({
+    tier: 'medium',
+    model: 'custom/sk-proj-HIDDEN',
+    thinking: 'high',
+  });
+  for (const options of [
+    { candidates: [candidate] },
+    { activityCandidates: [{ activity: 'code' as const, candidate }] },
+  ]) {
+    const output = await runClassifierDetailed(
+      config,
+      request(options),
+      current,
+    );
+    expect(output.diagnostics.outcome).toBe('unavailable');
+  }
+  expect(current.classify).not.toHaveBeenCalled();
+});
+
+describe('classifier failure circuit', () => {
+  const fixture = () => {
+    let time = 0;
+    const current = registry();
+    const circuit = {
+      breaker: createClassifierCircuit(),
+      profileName: 'work',
+      config: { profiles: {} },
+      isCurrent: () => true,
+    };
+    const run = (options: Partial<ClassifierRequest> = {}, scope = circuit) =>
+      runClassifierDetailed(
+        config,
+        request({ routingDeadline: time + 1500, ...options }),
+        current,
+        { now: () => time, circuit: scope },
+      );
+    const fail = async (count: number) => {
+      for (let index = 0; index < count; index++) {
+        vi.mocked(current.classify).mockRejectedValueOnce(new Error('offline'));
+        expect((await run()).diagnostics.outcome).toBe('network-error');
+      }
+    };
+    return {
+      current,
+      circuit,
+      run,
+      fail,
+      advance: (ms: number) => {
+        time += ms;
+      },
+    };
+  };
+
+  it('opens only for that runtime, profile, approval and config; reset invalidates a hold', async () => {
+    const { run, fail, circuit, current } = fixture();
+    await fail(3);
+    const held = await run();
+    expect(held.diagnostics.outcome).toBe('unavailable');
+    expect(held.diagnostics.requestId).toBeUndefined();
+    expect(current.classify).toHaveBeenCalledTimes(3);
+    expect(
+      (await run({}, { ...circuit, breaker: createClassifierCircuit() }))
+        .advice,
+    ).toBeDefined();
+    expect(
+      (await run({}, { ...circuit, profileName: 'home' })).advice,
+    ).toBeDefined();
+    expect(
+      (await run({ profile: { models: [config.model, 'other/approved'] } }))
+        .advice,
+    ).toBeDefined();
+    expect((await run()).advice).toBeUndefined();
+    expect(
+      (await run({}, { ...circuit, config: { profiles: {} } })).advice,
+    ).toBeDefined();
+    await fail(3);
+    circuit.breaker.reset();
+    expect((await run()).advice).toBeDefined();
+  });
+
+  it('permits a single recovery request, releases on abort and reopens after a failed probe', async () => {
+    const { run, fail, current, advance } = fixture();
+    await fail(3);
+    advance(29_999);
+    expect((await run()).diagnostics.outcome).toBe('unavailable');
+    advance(1);
+    const abort = new AbortController();
+    vi.mocked(current.classify).mockImplementationOnce(
+      () => new Promise(() => undefined),
+    );
+    const probe = run({ signal: abort.signal });
+    expect((await run()).diagnostics.outcome).toBe('unavailable');
+    abort.abort();
+    expect((await probe).diagnostics.outcome).toBe('cancelled');
+    await fail(1);
+    expect((await run()).diagnostics.outcome).toBe('unavailable');
+    advance(30_000);
+    expect((await run()).diagnostics.outcome).toBe('selected');
+    await fail(2);
+    expect((await run()).diagnostics.outcome).toBe('selected');
+  });
+
+  it('ignores undispatched deadlines, local rejection, stale results and caller cancellation', async () => {
+    const { run, fail, current, circuit } = fixture();
+    await fail(2);
+    for (const options of [
+      { routingDeadline: 0 },
+      { profile: { models: [] } },
+      { signal: AbortSignal.abort() },
+    ])
+      expect((await run(options)).advice).toBeUndefined();
+    expect(current.classify).toHaveBeenCalledTimes(2);
+    let valid = true;
+    vi.mocked(current.classify).mockImplementationOnce(async () => {
+      valid = false;
+      throw new Error('stale');
+    });
+    await run({}, { ...circuit, isCurrent: () => valid });
+    await fail(1);
+    expect((await run()).diagnostics.outcome).toBe('unavailable');
+  });
+
+  it('counts a dispatched timeout but not invalid semantic answers or cancellation', async () => {
+    const { run, fail, current, advance } = fixture();
+    for (let i = 0; i < 4; i++) {
+      vi.mocked(current.classify).mockResolvedValueOnce({
+        ...classifierResult(),
+        answers: {},
+      });
+      expect((await run()).diagnostics.outcome).toBe('invalid-response');
+    }
+    await fail(2);
+    vi.mocked(current.classify).mockImplementationOnce(async () => {
+      advance(2000);
+      return classifierResult();
+    });
+    expect((await run()).diagnostics.outcome).toBe('deadline');
+    expect((await run()).diagnostics.outcome).toBe('unavailable');
+  });
+
+  it('counts only final transient HTTP failures, once per operation despite multiple fetches', async () => {
+    const { current, circuit } = fixture();
+    let status = 403;
+    const fetch = vi.fn(async () => new Response(null, { status }));
+    current.classify = vi.fn<ClassifierRegistry['classify']>(
+      async (_model, _context, options) => {
+        await options?.fetch?.('https://fixture.invalid');
+        await options?.fetch?.('https://fixture.invalid');
+        return { ...classifierResult(), stopReason: 'error' };
+      },
+    );
+    for (const code of [401, 403, 400, 408, 429, 503]) {
+      status = code;
+      const output = await runClassifierDetailed(config, request(), current, {
+        circuit,
+        fetch,
+      });
+      expect(output.diagnostics.outcome).toBe('http-error');
+    }
+    const held = await runClassifierDetailed(config, request(), current, {
+      circuit,
+      fetch,
+    });
+    expect(held.diagnostics.outcome).toBe('unavailable');
+    expect(current.classify).toHaveBeenCalledTimes(6);
+    expect(fetch).toHaveBeenCalledTimes(12);
+  });
+
+  it('bounds retained identities and ignores operations that complete after reset or newer success', () => {
+    const {
+      circuit: { breaker, config },
+    } = fixture();
+    const begin = (key: string) => breaker.begin(config, key, () => 0);
+    const failed = { outcome: 'network-error' as const, latencyMs: 0 };
+    const old = begin('work');
+    begin('work')?.({ outcome: 'selected', latencyMs: 0 });
+    old?.(failed);
+    begin('work')?.(failed);
+    begin('work')?.(failed);
+    const stale = required(begin('work'));
+    breaker.reset();
+    stale(failed);
+    begin('work')?.(failed);
+    begin('work')?.(failed);
+    expect(begin('work')).toBeDefined();
+    for (const key of Array.from({ length: 65 }, (_, index) => String(index)))
+      for (let i = 0; i < 3; i++) begin(key)?.(failed);
+    expect(begin('64')).toBeUndefined();
+    expect(begin('0')).toBeDefined();
+  });
 });

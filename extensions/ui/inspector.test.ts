@@ -122,6 +122,32 @@ const fixture = () => {
 };
 
 describe('Signal Panel', () => {
+  it('withholds stale SDK and delegated levels in Usage for a mismatched response', () => {
+    const actual = {
+      provider: 'test',
+      model: 'm',
+      tier: 'medium',
+      thinking: 'xhigh',
+    } as const;
+    const entry = {
+      actual,
+      delegatedThinking: 'xhigh',
+      messageThinking: 'max',
+    } as const;
+    expect(formatRouterUIUsage([entry]).join('\n')).toContain(
+      'Effort: delegated xhigh · SDK message max',
+    );
+    const text = formatRouterUIUsage([
+      entry,
+      { ...entry, actual: { ...actual, modelMismatch: true } },
+      { reviewOnly: true },
+    ]).join('\n');
+    expect(text).toContain(
+      'Effort: delegated unknown · SDK message unreported',
+    );
+    expect(text).not.toMatch(/xhigh|max/);
+  });
+
   it.each([11, 12, 15])(
     'keeps focused draft actions visible at %i terminal rows',
     async (rows) => {
@@ -1281,4 +1307,89 @@ it('shows the classifier goal and phase separately from the actual activity', ()
   });
   const text = formatRouterUISnapshot(f.adapters.getSnapshot(), 'classifier');
   expect(text).toContain('Goal: code · phase: verify');
+});
+
+it.each([32, 56, 120])(
+  'keeps all diagnostics scrollable at %i columns without rereading the catalog while painting',
+  (width) => {
+    const f = fixture();
+    f.panel.dispose();
+    const wide = width !== 32;
+    Object.assign(f.tui.terminal, { rows: 20, columns: wide ? 120 : width });
+    const snapshot = vi.spyOn(f.adapters, 'getSnapshot');
+    const diagnostics = vi.fn<NonNullable<RouterUIAdapters['diagnostics']>>(
+      (topic) => [
+        ...Array.from({ length: 25 }, (_, i) => `${topic} ${i} · model 漢字🚀`),
+        'End of observations',
+      ],
+    );
+    f.adapters.diagnostics = diagnostics;
+    const panel = new RouterUIInspector(
+      f.tui,
+      f.theme,
+      f.adapters,
+      f.draft,
+      f.done,
+      wide,
+    );
+    snapshot.mockClear();
+    const render = () => {
+      const lines = panel.render(width);
+      expect(lines.every((line) => visibleWidth(line) <= width)).toBe(true);
+      expect(lines.length).toBeLessThanOrEqual(20);
+      return lines.join('\n');
+    };
+    for (const [tab, steps, topic] of [
+      ['1', 2, 'candidates'],
+      ['2', 2, 'evidence'],
+      ['4', 2, 'decisions'],
+      ['4', 3, 'cache'],
+    ] as const) {
+      panel.handleInput(tab);
+      render();
+      for (let i = 0; i < steps; i++) panel.handleInput('\t');
+      panel.handleInput('\r');
+      expect(render()).toContain(`Inspect ${topic}`);
+      expect(diagnostics).toHaveBeenLastCalledWith(topic);
+      panel.handleInput('\x1b[6~');
+      expect(render()).not.toContain(`Inspect ${topic}`);
+      panel.handleInput('\x1b[F');
+      expect(render()).toContain('End of observations');
+      panel.handleInput('\x1b[H');
+      expect(render()).toContain(`Inspect ${topic}`);
+      panel.handleInput('\x1b');
+      expect(render()).not.toContain(`Inspect ${topic}`);
+    }
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(diagnostics).toHaveBeenCalledTimes(4);
+    expect(f.done).not.toHaveBeenCalled();
+    panel.dispose();
+  },
+);
+
+it('keeps a failed effort action out of the draft and hides host errors', () => {
+  const f = fixture();
+  const setEffort = vi
+    .fn(() => false)
+    .mockImplementationOnce(() => {
+      throw new Error('PRIVATE');
+    });
+  f.adapters.runtimeActions = {
+    setEngine: vi.fn(),
+    setEffort,
+    resetCache: vi.fn(),
+    exportReplay: vi.fn(),
+  };
+  f.panel.handleInput('\t');
+  f.panel.handleInput('\t');
+  for (let i = 0; i < 2; i++) {
+    f.panel.handleInput('\r');
+    const text = f.panel.render(40).join('\n');
+    expect(text).toContain('Unavailable · reopen router');
+    expect(text).not.toMatch(/PRIVATE|✓/);
+  }
+  expect(setEffort).toHaveBeenCalledWith('up');
+  expect(f.draft.dirty()).toEqual([]);
+  expect(f.adapters.applyControls).not.toHaveBeenCalled();
+  f.panel.dispose();
 });

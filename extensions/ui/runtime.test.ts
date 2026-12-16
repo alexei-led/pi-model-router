@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { normalizeConfig } from '../config';
 import { model, required } from '../test/fixtures';
 import type { RouterThinkingByProfile, RoutingDecision } from '../types';
+import { formatRouterUISnapshot } from './inspector';
+import { usageSummary } from './presentation';
 import { createRouterUIRuntime } from './runtime';
 
 const setup = () => {
@@ -1446,6 +1448,120 @@ describe('same-token comparison snapshot', () => {
     ).adapters.getSnapshot();
   };
 
+  const usage = required(generated.generation);
+  const earlier = 'anthropic/claude-opus-5-5';
+  const mismatch: RoutingDecision = {
+    ...generated,
+    thinking: 'xhigh',
+    generation: {
+      ...usage,
+      reportedModel: 'PRIVATE-id',
+      delegatedThinking: 'xhigh',
+      messageThinking: 'max',
+    },
+  };
+
+  it('withholds stale response IDs and effort from retained inspector views', () => {
+    const { state } = setup();
+    const view = createRouterUIRuntime(
+      { ...state, lastDecision: mismatch, debugHistory: [mismatch] },
+      () => undefined,
+    ).adapters.getSnapshot();
+    expect(view.actual?.modelMismatch).toBe(true);
+    expect(view.actual?.reportedModel).toBeUndefined();
+    expect(view.history[0]?.actual?.reportedModel).toBeUndefined();
+    expect(view.history[0]?.delegatedThinking).toBeUndefined();
+    expect(view.history[0]?.messageThinking).toBeUndefined();
+    const text = formatRouterUISnapshot(view, 'usage');
+    expect(text).toContain(
+      'delegated openai/medium · effort unknown · model mismatch',
+    );
+    expect(text).toContain(
+      'Effort: delegated unknown · SDK message unreported',
+    );
+    expect(text).not.toMatch(/PRIVATE|xhigh|max/);
+  });
+
+  it('prices only the same matched replies on both sides, not the whole retained cost', () => {
+    const view = snapshotWith(earlier, [
+      generated,
+      {
+        ...generated,
+        generation: { ...usage, attempts: 2, reportedCostUsd: 42 },
+      },
+      { ...generated, generation: { ...usage, modelMismatch: true } },
+      { ...generated, isGenerationFailed: true },
+      { ...generated, generation: undefined },
+      { ...generated, generation: { ...usage, reportedCostUsd: undefined } },
+      { ...generated, reviewOnly: true },
+      { ...generated, profile: 'other' },
+    ]);
+    expect(view.comparison).toEqual({
+      model: 'claude-opus-5-5',
+      yourUsd: 12,
+      routedUsd: 2,
+      replies: 1,
+    });
+    const text = usageSummary(view).join('\n');
+    expect(text).toContain('$48.00 catalog');
+    expect(text).toContain('Same tokens on Opus 5.5: $12.00 vs $2.00 routed');
+    expect(text).toContain(
+      'estimate over 1/6 retained decisions (matched single-attempt replies)',
+    );
+  });
+
+  it('counts a known zero and a single attempted fallback with matching identity', () => {
+    const view = snapshotWith(earlier, [
+      generated,
+      {
+        ...generated,
+        isFallback: true,
+        generation: {
+          ...usage,
+          reportedCostUsd: 0,
+          reportedModel: generated.targetModelId,
+        },
+      },
+    ]);
+    expect(view.comparison).toEqual({
+      model: 'claude-opus-5-5',
+      yourUsd: 24,
+      routedUsd: 2,
+      replies: 2,
+    });
+  });
+
+  it.each([
+    undefined,
+    model('old', { provider: 'anthropic', cost: opus.cost }),
+    model(opus.id, { provider: 'other', cost: opus.cost }),
+  ])('does not price a missing or replaced earlier model', (replacement) => {
+    const { state } = setup();
+    const view = createRouterUIRuntime(
+      {
+        ...state,
+        debugHistory: [generated],
+        lastNonRouterModel: earlier,
+        currentModelRegistry: {
+          ...state.currentModelRegistry,
+          find: (provider, id) =>
+            provider === 'anthropic' ? replacement : model(id, { provider }),
+        },
+      },
+      () => undefined,
+    ).adapters.getSnapshot();
+    expect(view.comparison).toBeUndefined();
+  });
+
+  it('does not backfill excluded rows from outside the retained window', () => {
+    const view = snapshotWith(earlier, [
+      generated,
+      ...Array.from({ length: 50 }, () => mismatch),
+    ]);
+    expect(view.comparison).toBeUndefined();
+    expect(usageSummary(view).join('\n')).not.toContain('Same tokens');
+  });
+
   it('prices the same tokens on the model chosen before the router', () => {
     expect(snapshotWith('anthropic/claude-opus-5-5').comparison).toEqual({
       model: 'claude-opus-5-5',
@@ -1456,6 +1572,38 @@ describe('same-token comparison snapshot', () => {
   });
 
   it.each([
+    [
+      'only a failed attempt',
+      earlier,
+      [{ ...generated, isGenerationFailed: true }],
+    ],
+    ['only a review', earlier, [{ ...generated, reviewOnly: true }]],
+    ['a stale response ID', earlier, [mismatch]],
+    [
+      'a mismatch without an ID',
+      earlier,
+      [{ ...generated, generation: { ...usage, modelMismatch: true } }],
+    ],
+    [
+      'a whole-chain cost',
+      earlier,
+      [{ ...generated, generation: { ...usage, attempts: 2 } }],
+    ],
+    [
+      'a missing attempt count',
+      earlier,
+      [{ ...generated, generation: { ...usage, attempts: 0 } }],
+    ],
+    [
+      'an invalid cost',
+      earlier,
+      [{ ...generated, generation: { ...usage, reportedCostUsd: Number.NaN } }],
+    ],
+    [
+      'an invalid token count',
+      earlier,
+      [{ ...generated, generation: { ...usage, inputTokens: -1 } }],
+    ],
     ['no earlier model', undefined, [generated]],
     ['a malformed reference', 'opus', [generated]],
     ['a model the registry does not price', 'openai/free', [generated]],

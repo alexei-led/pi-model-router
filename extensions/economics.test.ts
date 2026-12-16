@@ -306,3 +306,39 @@ describe('repriceTokens', () => {
     ).toBeCloseTo(expected, 10);
   });
 });
+
+describe('Pi tariff counter safety', () => {
+  it('prices the measured one-hour subset exactly once, without overwriting usage', () => {
+    const tokens = Object.freeze({
+      ...usage,
+      cacheWrite1h: 10_000,
+      cost: Object.freeze({ ...usage.cost }),
+    });
+    expect(repriceTokens(cheap, tokens)).toBeCloseTo(
+      0.008 + 0.016 + 0.025 + 0.04,
+      10,
+    );
+    expect(tokens.cost.total).toBe(0.074);
+    expect(
+      repriceTokens(cheap, { ...tokens, cacheWrite1h: 20_001 }),
+    ).toBeUndefined();
+    expect(repriceTokens(cheap, { ...tokens, input: -1 })).toBeUndefined();
+  });
+
+  it('uses the highest strictly exceeded threshold even for unsorted tiers and mixed counters', () => {
+    const tiered = model('tiered', {
+      cost: {
+        ...cheap.cost,
+        tiers: [
+          { inputTokensAbove: 99_999, ...expensive.cost },
+          { inputTokensAbove: 50_000, ...cheap.cost },
+        ],
+      },
+    });
+    expect(repriceTokens(tiered, usage)).toBeCloseTo(0.04 + 0.08 + 0.25, 10);
+    expect(repriceTokens(tiered, { ...usage, cacheWrite: 19_999 })).toBeCloseTo(
+      0.008 + 0.016 + 19_999 * 2.5e-6,
+      10,
+    );
+  });
+});

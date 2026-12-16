@@ -6,6 +6,7 @@ import {
   isThinkingLevel,
   parseCanonicalModelRef,
 } from './domain';
+import { maskClassifierText } from './privacy/classifier-text';
 import type {
   ActivityCandidate,
   AdvisorConfig,
@@ -145,7 +146,8 @@ export const validCandidates = (
       !isRouterTier(candidate.tier) ||
       !isThinkingLevel(candidate.thinking) ||
       typeof candidate.model !== 'string' ||
-      candidate.model.length > MAX_MODEL_CHARS
+      candidate.model.length > MAX_MODEL_CHARS ||
+      maskClassifierText(candidate.model) !== candidate.model
     )
       return false;
     const local = createCandidate(candidate);
@@ -486,11 +488,14 @@ export const buildChoicePayload = (
   }
   return {
     state: {
-      currentRequest: { ...state.currentRequest },
+      currentRequest: {
+        text: maskClassifierText(state.currentRequest.text),
+        truncated: state.currentRequest.truncated,
+      },
       ...(activeGoal
         ? {
             activeGoal: {
-              text: activeGoal.text,
+              text: maskClassifierText(activeGoal.text),
               truncated: activeGoal.truncated,
             },
           }
@@ -498,14 +503,14 @@ export const buildChoicePayload = (
       recentDialogue: state.recentDialogue.map(
         ({ role, text, truncated, scope }) => ({
           role,
-          text,
+          text: maskClassifierText(text),
           truncated,
           scope,
         }),
       ),
       recentToolEvidence: state.recentToolEvidence.map(
         ({ text, truncated, isError, scope }) => ({
-          text,
+          text: maskClassifierText(text),
           truncated,
           isError,
           scope,

@@ -1,0 +1,15 @@
+{
+  "models": {
+    "included": { "model": "openai-codex/gpt-6.1-terra", "billing": "plan" },
+    "metered": { "model": "anthropic/claude-fable-5-2", "billing": "credits" }
+  },
+  "profiles": {
+    "mixed": {
+      "engine": "shadow",
+      "activityPreset": "off",
+      "coldCreditCapUsd": 0.1,
+      "medium": { "model": "included", "thinking": "medium" },
+      "high": { "model": "metered", "thinking": "high" }
+    }
+  }
+}

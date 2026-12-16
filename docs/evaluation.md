@@ -1,8 +1,36 @@
 # Evaluation
 
-This snapshot describes one developer's Pi and Claude Code use on September 23–24, 2026.
+The historical snapshot below describes one developer's Pi and Claude Code use on September 23–24, 2026.
 Both routers used Jev. The workloads, profiles, and routing policies differed.
 This is not a product comparison or a model-quality benchmark.
+
+## Evaluate a routing policy
+
+The September data predates 0.26. To investigate a current profile, first check
+[versioned catalog coverage](examples/router-026/README.md#catalog-checks) and
+[rate the exact model/effort combinations](testing/evaluation-026/README.md#bring-your-own-evidence).
+A declared capability score is an operator judgment, not a measured success rate.
+
+| Question | Evidence | Limit |
+| --- | --- | --- |
+| Does the classifier adapter accept the intended answers? | [Scripted multilingual corpus](testing/evaluation-026/README.md#classifier-contract-vs-model-evaluation) and malformed-answer cases. | Tests the contract, not a live classifier's accuracy. |
+| Would the selector choose another model or effort here? | [Shadow](user-guide.md#try-shadow-then-auto) compares Table and Auto after movement checks. | Same Table history. No alternative answer, usage or cache result. |
+| What if I change votes or the engine? | [Export](user-guide.md#export-a-decision-replay) and [replay](testing/router-replay.md) one step at a time. | Fixed recorded candidates, advice, dwell, prices and Table choice. A mode override does not rebuild routes. |
+| Did the cheaper switch last? | Usage reports reversals and escalations on the next comparable generation. | A negative horizon delta is an estimate. A manual return is not proof of failure. |
+
+Report sample sizes. Shadow agreement compares model **and** effort, not tier
+labels. Keep bypassed, unrated and unavailable decisions out of the comparison
+count. A fallback that changes the selected pair, failure or mismatch can make
+the comparison unavailable. A reversal needs the next generation in the same
+profile with a linked model transition; reviews do not count. Retained branch
+windows omit older decisions and can include several profiles. Classifier
+latencies exclude cancelled operations; ID-less records cannot be deduplicated.
+
+For an actual quality or cost comparison, predefine tasks, acceptance tests and
+a fixed-model or Table control. Use independent fresh runs with matching inputs,
+tool state and cache conditions. Count failures, retries, classifier overhead,
+output length and provider charges separately. Do not infer a savings or quality
+result from usage totals, simulated switches or selector latency.
 
 ## Recorded routes
 
@@ -76,7 +104,11 @@ Rates are USD per million tokens, from the router's dated
 Pi's reported values and Claude's reconstructed values use different methods. Their totals do not rank the two products.
 Subscription prices, Jev fees, operator time, and answer quality are not part of these figures.
 
-### The extension's shadow comparison
+### The measured-token comparison
+
+This diagnostic is distinct from the **Shadow engine**. It compares hypothetical
+prices on a model transition, not Table versus Auto decisions. It can be absent
+after truncation, errors, ambiguous identity or missing tariffs.
 
 The historical table above remains tied to its snapshot date and registry prices. The current extension uses Pi’s `calculateCost()` with request-wide input-price tiers. Each scenario uses the same total input and output counters:
 
@@ -88,7 +120,7 @@ allNew(model) = max(Pi.calculateCost(model, { input: I, output: O }).total,
                    Pi.calculateCost(model, { cacheWrite: I, output: O }).total)
 ```
 
-The maximum permits a catalog without separate cache-write pricing.
+The all-new scenario uses ordinary input when there is no higher write rate.
 Pi applies the highest matching request-wide input tier to each scenario. The scenarios still omit cache retention differences and changes in output length.
 These diagnostic all-read/all-new scenarios do not select routes. The current adaptive switch policy is described in the [user guide](user-guide.md#read-costs-and-cache-data); it uses catalog estimates, not experimentally verified savings. Unknown tariffs remain unknown. This historical usage snapshot does not validate the new policy's model quality, review cadence, horizon or cache assumptions.
 

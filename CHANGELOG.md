@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.26.0] - 2026-12-16
+
+### Summary
+
+Compare routing policies without an extra model call. Table remains the default. Shadow runs Table and shows what Auto would select. Auto ranks eligible routes using your capability ratings, billing declarations and Pi's catalog prices.
+
+### Changes
+
+- Switch engines with `/router engine table|shadow|auto|default`. Inspect candidates, movement decisions and active holds in `/router`. Queue a one-turn adjustment with `/router effort up|down|cancel`.
+- Configure cache behavior per model. Inspect estimated rebuild cost, payback and the cost of returning to a model. These estimates are not bills or guaranteed savings.
+- Review classifier reliability, route reversals and cache writes. With debug logging enabled, export a bounded decision trace for offline comparison. Trace metadata can be sensitive.
+- Mask common credential patterns in classifier text and pause advice after repeated transient failures. Masking cannot remove all private information.
+- Distinguish provider-reported model mismatches from router fallbacks. Protect models that require their own history and restore branch controls and costs on tree navigation.
+
+### Upgrade
+
+Update the extension and restart Pi or run `/reload`. No configuration migration is required. Before enabling Auto, review the [setup and rollback guide](docs/user-guide.md#try-shadow-then-auto). A profile named `auto` does not activate the engine. Use direct model references when [physical restrictions exclude virtual targets](docs/user-guide.md#nested-virtual-models). Switching providers can send conversation history to another service. Classifier approval is still explicit.
+
+[Full changelog](https://github.com/alexei-led/pi-model-router/compare/v0.25.0...v0.26.0)
+
 ## [0.25.0] - 2026-11-19
 
 Add six explicit first-word controls for one turn’s model tier or reasoning effort.

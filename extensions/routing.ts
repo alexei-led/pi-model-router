@@ -123,6 +123,7 @@ const availableRouteAttempts = (
   findModel: (provider: string, modelId: string) => Model<Api> | undefined,
   imageAttached: boolean,
   thinkingOverrides?: RouterThinkingByTier,
+  admit?: (pair: RoutePair) => boolean,
 ): RouteAttempt[] =>
   ROUTER_TIERS.flatMap((tier) => {
     const config = profile[tier];
@@ -178,7 +179,8 @@ const availableRouteAttempts = (
       })
       .filter(
         (pair, index, pairs) =>
-          pairs.findIndex((other) => other.model === pair.model) === index,
+          pairs.findIndex((other) => other.model === pair.model) === index &&
+          (!admit || admit(pair)),
       );
   });
 
@@ -418,6 +420,41 @@ export interface RouteMatrix {
   readonly meaningfulActivities: boolean;
 }
 
+/** Resolve accepted intent without weakening an undeclared ops floor to generic. */
+export const planForActivity = (
+  profile: RouterProfile,
+  matrix: RouteMatrix,
+  tier: RouterTier,
+  activity: RoutePlan['cell'],
+  protectOps = false,
+): RoutePlan | undefined => {
+  const specific = matrix.plans.find(
+    (entry) => entry.tier === tier && entry.cell === activity,
+  );
+  if (specific) return specific;
+  const retainedOps =
+    protectOps &&
+    activity &&
+    !profile.activityResets?.[activity]?.includes(tier) &&
+    !profile.activities?.[activity]?.[tier]
+      ? matrix.plans.find(
+          (entry) => entry.tier === tier && entry.cell === 'ops',
+        )
+      : undefined;
+  return (
+    retainedOps ??
+    matrix.plans.find((entry) => entry.tier === tier && !entry.cell)
+  );
+};
+
+export const activityForPlan = (
+  { activityPreference, activity }: RoutingDecision,
+  plan: RoutePlan,
+): RoutingDecision['activity'] =>
+  activityPreference && plan.cell === 'ops'
+    ? 'ops'
+    : (activityPreference ?? activity);
+
 export const planBehaviorKey = (plan: RoutePlan): string =>
   JSON.stringify(plan.attempts.map(({ model, thinking }) => [model, thinking]));
 
@@ -479,11 +516,18 @@ const applyModeToCell = (
   contextTokens: number,
   recoverCostHigh = false,
   activity?: RoutePlan['cell'],
+  admit?: (pair: RoutePair) => boolean,
 ): ModeCell => {
   const configAt = (tier: RouterTier) => cellProfile[tier] ?? generic[tier];
   const resolved = { ...generic, ...cellProfile };
   // Lever sources use configured routes: another tier's manual override stays with that tier.
-  const pairs = availableRoutePairs(resolved, findModel, imageAttached);
+  const pairs = availableRoutePairs(
+    resolved,
+    findModel,
+    imageAttached,
+    undefined,
+    admit,
+  );
   const primaries = primaryRoutePairs(resolved, pairs);
   // Another tier's route is a lever only if its model holds the request.
   const fits = (pair: RoutePair, config: RoutedTierConfig | undefined) => {
@@ -514,6 +558,8 @@ const applyModeToCell = (
           { [tier]: preferred, effortPolicy: generic.effortPolicy },
           findModel,
           imageAttached,
+          undefined,
+          admit,
         ).find((pair) => pair.model === preferred.model)
       : undefined;
     const own = primaries.find((pair) => pair.tier === tier);
@@ -617,6 +663,8 @@ export const buildRouteMatrix = (
     mode: RouterMode;
     budgetExceeded: boolean;
     recoverCostHigh?: boolean;
+    /** Hard request policy applies before context fit and fallback promotion. */
+    admit?: (pair: RoutePair) => boolean;
   },
 ): RouteMatrix => {
   const cells = [
@@ -642,6 +690,7 @@ export const buildRouteMatrix = (
             contextTokens,
             mode.recoverCostHigh,
             cell.cell,
+            mode.admit,
           )
         : { profile: cell.profile, thinkingOverrides, provenance: {} };
     return {
@@ -653,6 +702,7 @@ export const buildRouteMatrix = (
         findModel,
         imageAttached,
         moded.thinkingOverrides,
+        mode?.admit,
       ),
     };
   });
@@ -711,6 +761,10 @@ export const buildRouteMatrix = (
         });
       }),
   );
+  return matrixFromPlans(plans);
+};
+
+const matrixFromPlans = (plans: RoutePlan[]): RouteMatrix => {
   const representatives = BASELINE_TIER_ORDER.flatMap((tier) => {
     const plan = plans.find((entry) => entry.tier === tier);
     return plan ? [plan] : [];
@@ -730,6 +784,19 @@ export const buildRouteMatrix = (
     ),
   });
 };
+
+/** Reviews and engine selection must see the same attempts as the validated continuation. */
+export const withRetainedPlan = (
+  matrix: RouteMatrix,
+  plan: RoutePlan | undefined,
+): RouteMatrix =>
+  plan?.sourcePlanId
+    ? matrixFromPlans(
+        matrix.plans.map((source) =>
+          source.id === plan.sourcePlanId ? plan : source,
+        ),
+      )
+    : matrix;
 
 export const selectBaselinePlan = (
   profileName: string,
@@ -763,6 +830,33 @@ export const selectBaselinePlan = (
   return { ...selection, plan };
 };
 
+const withPlanAttempts = (
+  plan: RoutePlan,
+  attempts: RoutePlan['attempts'],
+): RoutePlan => {
+  const sourcePlanId = plan.sourcePlanId ?? plan.id;
+  return Object.freeze({
+    ...plan,
+    id: JSON.stringify([sourcePlanId, attempts]),
+    sourcePlanId,
+    attempts: Object.freeze(attempts),
+  });
+};
+
+/** Preserve matrix order and provenance, even for an effort-adjusted subset. */
+export const retainPlanAttempts = (
+  plan: RoutePlan,
+  authorized: ReadonlySet<string>,
+): RoutePlan | undefined => {
+  const [first, ...rest] = plan.attempts.filter((pair) =>
+    authorized.has(pair.model),
+  );
+  if (!first) return;
+  return rest.length + 1 === plan.attempts.length
+    ? plan
+    : withPlanAttempts(plan, [first, ...rest]);
+};
+
 /** Each physical target steps from its own effective mode effort, without remapping or widening the chain. */
 export const stepPlanEffort = (
   plan: RoutePlan,
@@ -784,18 +878,10 @@ export const stepPlanEffort = (
     return thinking ? Object.freeze({ ...pair, thinking }) : pair;
   };
   const [first, ...fallbacks] = plan.attempts;
-  const attempts = Object.freeze([
-    step(first),
-    ...fallbacks.map(step),
-  ] as const);
-  if (attempts.every((pair, index) => pair === plan.attempts[index]))
-    return plan;
-  return Object.freeze({
-    ...plan,
-    id: JSON.stringify([plan.id, attempts]),
-    sourcePlanId: plan.id,
-    attempts,
-  });
+  const attempts = [step(first), ...fallbacks.map(step)] as const;
+  return attempts.every((pair, index) => pair === plan.attempts[index])
+    ? plan
+    : withPlanAttempts(plan, attempts);
 };
 
 export const currentPlanPairs = (
