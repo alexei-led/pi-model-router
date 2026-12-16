@@ -1,6 +1,7 @@
 import {
   type AssistantMessage,
   type Context,
+  isContextOverflow,
   isRetryableAssistantError,
   type Message,
   type UserMessage,
@@ -63,6 +64,7 @@ export interface OmittedAttempt {
   id: string;
   message: AssistantMessage;
   count: number;
+  compaction?: { editId: string; id: string };
 }
 
 /** Match the native suffix in order, never search history for a displaced prompt.
@@ -99,11 +101,31 @@ export const promptControlUser = (
         entry.type !== 'message' ||
         entry.message?.role !== 'assistant' ||
         entry.message.provider !== 'router' ||
-        entry.message.content.length ||
-        !isRetryableAssistantError(entry.message)
+        entry.message.content.length
       )
         return;
-      omitted ??= { id: entry.id, message: entry.message, count: 0 };
+      const overflow = isContextOverflow(entry.message);
+      if (!overflow && !isRetryableAssistantError(entry.message)) return;
+      if (!omitted) {
+        omitted = { id: entry.id, message: entry.message, count: 0 };
+        const suffix = branch
+          .slice(i + 1)
+          .filter(
+            (item) =>
+              item.type === 'context_edit' || item.type === 'compaction',
+          );
+        if (overflow) {
+          const [edit, compact, extra] = suffix;
+          if (
+            edit?.type !== 'context_edit' ||
+            edit.targetId !== entry.id ||
+            compact?.type !== 'compaction' ||
+            extra
+          )
+            return;
+          omitted.compaction = { editId: edit.id, id: compact.id };
+        } else if (suffix.some((item) => item.type === 'compaction')) return;
+      }
       omitted.count++;
       continue;
     }

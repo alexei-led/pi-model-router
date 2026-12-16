@@ -19,7 +19,10 @@ import {
   type ProviderControls,
   startRouterProviderStream,
 } from './provider-runtime';
-import { createProviderTurnCache } from './provider-turns';
+import {
+  createProviderTurnCache,
+  type ProviderTurnCache,
+} from './provider-turns';
 import { availableRoutePairs } from './routing';
 import type {
   RouterConfig,
@@ -72,6 +75,7 @@ export const registerRouterProvider = (
     readonly modeOverride?: RouterMode | undefined;
     getActiveHolds?: ProviderHolds['activeHolds'] | undefined;
     resetProviderLearning?: (() => void) | undefined;
+    onCompaction?: ProviderTurnCache['onCompaction'] | undefined;
     accumulatedCost: number;
     readonly registryTimeoutMs?: number;
   },
@@ -177,6 +181,7 @@ export const registerRouterProvider = (
     once: true,
   });
   state.getActiveHolds = holds.activeHolds;
+  state.onCompaction = turnCache.onCompaction;
   state.resetProviderLearning = () => {
     turnCache.learning.reset();
     turnCache.clearReviewsExcept(undefined);

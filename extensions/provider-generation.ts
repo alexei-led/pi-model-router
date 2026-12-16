@@ -60,7 +60,7 @@ export type GenerationOutcome =
   | {
       status: 'failed';
       error: unknown;
-      exhausted: boolean;
+      controlFailure: 'request' | 'exhausted' | undefined;
       generationSucceeded: false;
       generationAborted: boolean;
       partialMessage?: AssistantMessage;
@@ -524,13 +524,13 @@ const runDelegateAttempt = async (
 
 const failureOutcome = (
   error: unknown,
-  exhausted: boolean,
   generationAborted: boolean,
+  controlFailure?: 'request' | 'exhausted',
   partialMessage?: AssistantMessage,
 ): GenerationOutcome => ({
   status: 'failed',
   error,
-  exhausted,
+  controlFailure,
   generationSucceeded: false,
   generationAborted,
   ...(partialMessage ? { partialMessage } : {}),
@@ -539,7 +539,6 @@ const failureOutcome = (
 const supersededOutcome = () =>
   failureOutcome(
     new DOMException('Router request superseded', 'AbortError'),
-    false,
     true,
   );
 
@@ -720,8 +719,8 @@ export const runGenerationAttempts = async (
         if (attempt.status === 'stop')
           return failureOutcome(
             attempt.error,
-            false,
             generationAborted,
+            attempt.state.contentReceived ? undefined : 'request',
             attempt.state.partialMessage,
           );
         if (attempt.status === 'retry') {
@@ -735,30 +734,22 @@ export const runGenerationAttempts = async (
         break;
       } catch (error) {
         if (isProviderAbort(error, input.options?.signal))
-          return failureOutcome(error, false, true);
+          return failureOutcome(error, true);
         lastError = error;
       }
     }
 
     if (!success) {
       if (!request.current()) return supersededOutcome();
-      const error = exhaustedError(blocked, lastError);
-      // Only Pi can initiate a new request. Output and aborts stop above.
-      if (
-        attempts &&
-        !blocked.size &&
-        !generationAborted &&
-        request.onControlFailure &&
-        decision.promptControl &&
-        request.canRecordCompletion()
-      )
-        request.onControlFailure(decision.promptControl, error.message);
-      return failureOutcome(error, true, generationAborted);
+      return failureOutcome(
+        exhaustedError(blocked, lastError),
+        generationAborted,
+        attempts && !blocked.size ? 'exhausted' : undefined,
+      );
     }
     if (!terminalEvent)
       return failureOutcome(
         new Error('Provider stream ended without a terminal event.'),
-        true,
         generationAborted,
       );
     if (
@@ -778,7 +769,6 @@ export const runGenerationAttempts = async (
   } catch (error) {
     return failureOutcome(
       error,
-      false,
       generationAborted || isProviderAbort(error, input.options?.signal),
     );
   }

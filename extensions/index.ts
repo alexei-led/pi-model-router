@@ -14,6 +14,7 @@ import { aggregateDecisions } from './observability/stats';
 import { registerRouterProvider } from './provider';
 import type { ProviderHolds } from './provider-failover';
 import { createRuntimeReplay } from './provider-replay';
+import type { ProviderTurnCache } from './provider-turns';
 import { effortAdjustments, preservesRouteCoverage } from './routing';
 import {
   buildPersistedState,
@@ -64,6 +65,7 @@ const routerExtension = (pi: ExtensionAPI) => {
   let engineRevision = 0;
   const effortQueue = createEffortQueue();
   let resetProviderLearning: (() => void) | undefined;
+  let onCompaction: ProviderTurnCache['onCompaction'] | undefined;
   let getActiveHolds: ProviderHolds['activeHolds'] | undefined;
   const replay = createRuntimeReplay();
   const resetObservations = () => {
@@ -147,6 +149,9 @@ const routerExtension = (pi: ExtensionAPI) => {
     },
     thinkingByProfile,
     pinnedTierByProfile,
+    set onCompaction(value: ProviderTurnCache['onCompaction'] | undefined) {
+      onCompaction = value;
+    },
     get resetProviderLearning() {
       return resetProviderLearning;
     },
@@ -710,8 +715,18 @@ const routerExtension = (pi: ExtensionAPI) => {
     if (event.message.role === 'user' && routerUI.hasPending())
       await activatePendingAtUserBoundary(ctx);
   });
-  pi.on('session_compact', (_event, ctx) => {
-    if (ownsContext(ctx)) resetProviderLearning?.();
+  pi.on('session_before_compact', (event, ctx) => {
+    if (ownsContext(ctx))
+      onCompaction?.(event, ctx.sessionManager.getSessionId());
+  });
+  pi.on('session_compact_failed', (_event, ctx) => {
+    if (ownsContext(ctx))
+      onCompaction?.(undefined, ctx.sessionManager.getSessionId());
+  });
+  pi.on('session_compact', (event, ctx) => {
+    if (!ownsContext(ctx)) return;
+    onCompaction?.(event, ctx.sessionManager.getSessionId());
+    resetProviderLearning?.();
   });
   pi.on('session_tree', (_event, ctx) => {
     if (!ownsContext(ctx)) return;

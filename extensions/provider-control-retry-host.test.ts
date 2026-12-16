@@ -13,7 +13,7 @@ import routerExtension from './index';
 import { events, message, model } from './test/fixtures';
 import { tempDirectory } from './test/temp-directory';
 
-it('Pi retries the same keyed user twice, with a fresh omission per failed dispatch', async () => {
+const runHost = async (overflow: boolean) => {
   const cwd = tempDirectory();
   vi.stubEnv('PI_OFFLINE', '1');
   vi.stubEnv('PI_CODING_AGENT_DIR', cwd);
@@ -38,7 +38,19 @@ it('Pi retries the same keyed user twice, with a fresh omission per failed dispa
     refreshOnCreate: false,
   });
   const manager = SessionManager.inMemory(cwd);
+  if (overflow) {
+    for (const text of ['older', 'recent']) {
+      manager.appendMessage({
+        role: 'user',
+        content: `${text} ${'history '.repeat(900)}`,
+        timestamp: Date.now(),
+      });
+      manager.appendMessage(message({ provider: 'local', model: 'base' }));
+    }
+  }
   const attempts: [string, number][] = [];
+  const prompt = 'maxthink trace this';
+  let retryTail: unknown;
   runtime.registerProvider('local', {
     api: 'local-chat',
     baseUrl: 'fixture://local',
@@ -46,7 +58,9 @@ it('Pi retries the same keyed user twice, with a fresh omission per failed dispa
     models: ['base', 'deep'].map((id) =>
       model(id, { provider: 'local', api: 'local-chat' }),
     ),
-    streamSimple: (target) => {
+    streamSimple: (target, context) => {
+      if (manager.getBranch().some((entry) => entry.type === 'compaction'))
+        retryTail = context.messages.at(-1);
       const omissions = manager
         .getBranch()
         .filter(
@@ -59,7 +73,7 @@ it('Pi retries the same keyed user twice, with a fresh omission per failed dispa
         model: target.id,
         api: target.api,
       });
-      return attempts.length <= 2
+      return attempts.length <= (overflow ? 1 : 2)
         ? events({
             type: 'error',
             reason: 'error',
@@ -67,14 +81,20 @@ it('Pi retries the same keyed user twice, with a fresh omission per failed dispa
               ...reply,
               content: [],
               stopReason: 'error',
-              errorMessage: 'fetch failed',
+              errorMessage: overflow
+                ? '400 prompt is too long'
+                : 'fetch failed',
             },
           })
         : events({ type: 'done', reason: 'stop', message: reply });
     },
   });
   const settingsManager = SettingsManager.inMemory({
-    compaction: { enabled: false },
+    compaction: {
+      enabled: overflow,
+      reserveTokens: 1024,
+      keepRecentTokens: 1500,
+    },
     retry: { enabled: true, maxRetries: 2, baseDelayMs: 1 },
   });
   const loader = new DefaultResourceLoader({
@@ -106,10 +126,30 @@ it('Pi retries the same keyed user twice, with a fresh omission per failed dispa
       throw new Error(error.error);
     },
   });
-  await session.prompt('maxthink trace this');
+  await session.prompt(prompt);
+  if (overflow)
+    expect(retryTail).toMatchObject({
+      role: 'user',
+      content: [{ type: 'text', text: prompt }],
+    });
+  return { attempts, branch: manager.getBranch() };
+};
+
+it('Pi retries the same keyed user twice, with a fresh omission per failed dispatch', async () => {
+  const { attempts } = await runHost(false);
   expect(attempts).toEqual([
     ['deep', 0],
     ['deep', 1],
     ['deep', 2],
+  ]);
+});
+
+it('Pi preserves maxthink only for the retry after automatic overflow compaction', async () => {
+  const { attempts, branch } = await runHost(true);
+  expect(branch.filter((entry) => entry.type === 'compaction')).toHaveLength(1);
+  expect(attempts).toEqual([
+    ['deep', 0],
+    ['base', 1], // Pi's history summary
+    ['deep', 1],
   ]);
 });
