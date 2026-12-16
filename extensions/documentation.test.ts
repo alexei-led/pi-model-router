@@ -1,12 +1,16 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
+import autoBalanced from '../docs/examples/router-026/auto-balanced.json';
 import {
   mergeConfig,
   normalizeConfig,
   normalizeTierConfig,
   projectRouterConfig,
 } from './config';
+import { ROUTER_COMMANDS } from './constants';
 import { isObjectRecord } from './domain';
+import { movementDefaults } from './engine/movement';
+import { modelMetadata } from './model-metadata';
 import { effectivePolicy, modeForProfile } from './modes';
 import { required } from './test/fixtures';
 
@@ -32,6 +36,74 @@ it('the first-profile guide produces a recognized preset without enabling extern
     medium: { model: 'openai-codex/gpt-6.1-terra', thinking: 'medium' },
   });
   expect(config.advisor?.enabled).not.toBe(true);
+});
+
+it('the Shadow walkthrough enables only the named classifier on the example and keeps its rated docs route', () => {
+  const [, activation, metadata] = jsonExamples('../docs/user-guide.md');
+  const raw = mergeConfig(autoBalanced, required(activation));
+  const { config, warnings } = normalizeConfig(raw);
+  expect(warnings).toEqual([]);
+  const model = autoBalanced.advisor.model;
+  expect(config.advisor).toMatchObject({ enabled: true, model });
+  expect(config.profiles.balanced).toMatchObject({
+    engine: 'shadow',
+    mode: 'balanced',
+    advisor: { models: [model] },
+    activities: {
+      docs: {
+        low: { model: 'openai-codex/gpt-6-luna', thinking: 'medium' },
+      },
+    },
+  });
+  expect(config.models?.operatorLuna?.capability?.medium).toEqual({ docs: 2 });
+
+  const fragment = required(metadata);
+  const restricted = normalizeConfig(mergeConfig(raw, fragment));
+  expect(restricted.warnings).toEqual([]);
+  expect(restricted.config.profiles.balanced?.coldCreditCapUsd).toBe(0.1);
+  expect(
+    modelMetadata(restricted.config, 'openai-codex/gpt-6.1-terra'),
+  ).toMatchObject({
+    billing: 'credits',
+    autoUse: { cost: 'recovery-only', balanced: 'normal', quality: 'excluded' },
+    cache: { mode: 'automatic', lifetimeMs: 300000, lookbackRequests: 4 },
+    capability: { medium: { default: 2, review: 2.5 } },
+  });
+
+  const project = projectRouterConfig(
+    mergeConfig(required(activation), fragment),
+    [],
+  );
+  expect(normalizeConfig(mergeConfig(autoBalanced, project)).config).toEqual(
+    normalizeConfig(autoBalanced).config,
+  );
+});
+
+it('the user guide covers the command and completion signatures', () => {
+  const guide = readFileSync(
+    new URL('../docs/user-guide.md', import.meta.url),
+    'utf8',
+  );
+  const commands = [...guide.matchAll(/^\| `\/router ([^`]+)`/gmu)].map(
+    (match) => required(match[1]).replaceAll('\\|', '|'),
+  );
+  expect(new Set(commands)).toEqual(
+    new Set(ROUTER_COMMANDS.map(({ name, args }) => `${name} ${args}`.trim())),
+  );
+});
+
+it('the mode guide lists the movement defaults in votes, mass and successful requests', () => {
+  const guide = readFileSync(
+    new URL('../docs/routing-modes.md', import.meta.url),
+    'utf8',
+  );
+  for (const [mode, { up, down, mass, dwell }] of Object.entries(
+    movementDefaults,
+  )) {
+    expect(guide).toContain(
+      `| \`${mode}\` | ${up} | ${down} | ${mass.toFixed(2)} | ${dwell} |`,
+    );
+  }
 });
 
 it('activity-tuning examples change effort, reset a cell and independently disable presets or routing', () => {

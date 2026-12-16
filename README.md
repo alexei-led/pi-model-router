@@ -4,29 +4,33 @@
 [![npm](https://img.shields.io/npm/v/%40alexeiled%2Fpi-model-router)](https://www.npmjs.com/package/@alexeiled/pi-model-router)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Stop changing models by hand.**
+Keep one `router/<profile>` selected in [Pi](https://github.com/earendil-works/pi/tree/main/packages/coding-agent).
+The extension delegates each request to an eligible model and reasoning level from that profile.
+Without an approved classifier, it uses a local baseline, not prompt-word scoring.
 
-Keep one profile in [Pi](https://github.com/earendil-works/pi/tree/main/packages/coding-agent).
-`pi-model-router` can select a different model and reasoning effort as the task changes, including between tool-loop requests.
-Optional advice uses any text-capable classifier registered in Pi. The router uses Pi’s typed classifier API and requires explicit per-profile approval for the exact model.
+[Install](#install) · [First profile](docs/user-guide.md#first-profile) · [Commands](docs/user-guide.md#command-reference) · [Upgrade or roll back](docs/user-guide.md#upgrade-to-026-or-roll-back)
 
-## Why use it?
+## Choose how to route
 
-- **Fewer manual changes.** One profile can combine fast, low-cost routes with stronger models.
-- **Control over cost and quality.** You choose the models, effort levels, [fallback order](docs/user-guide.md#configure-fallbacks), and baseline. You can pin a route at any time.
-- **Routing modes.** `cost`, `balanced` or `quality` chooses a preferred model/effort pair, per profile, project or session. OpenAI defaults use Luna, Terra and Sol; custom routes keep deterministic transforms. [Choose a mode](docs/routing-modes.md).
-- **Built-in activity routes.** Recognized OpenAI and Claude profiles get defaults for code, debug, explore, plan, review, ops and docs. Tune one cell or opt out. [Defaults and tuning](docs/activity-routing.md).
-- **Adaptive tool loops.** Periodic background reviews assess current work without delaying generation. Eligible recommendations can change tier, activity and effort between requests, with explicit switch-cost controls.
-- **Visible decisions.** A compact Signal Panel shows actual activity, model and effort. Held proposals stay distinct. Open `/router` for native bars/sparklines, observed usage and session controls.
+| Engine | What runs |
+| --- | --- |
+| **Table** (default) | The eligible table route after advice or baseline selection and policy checks. |
+| **Shadow** | Table, plus a local comparison with what Auto would select after movement checks. No extra classifier or generation call. |
+| **Auto** (opt-in) | With fresh accepted advice, rank eligible routes using your capability ratings, billing declarations and Pi catalog estimates. No ratings? Prefer the permitted Table choice. |
 
-The aim is selective use of expensive models, not the cheapest answer at any cost.
-Savings depend on your profiles, task mix, output size, and cache reuse.
-Advisors add latency. Their fees are separate from generation costs.
+The profile name `auto` does **not** enable Auto. Check `/router engine`.
+[Try Shadow, then Auto](docs/user-guide.md#try-shadow-then-auto) with an explicitly approved classifier and the [opt-in profiles](docs/examples/router-026/README.md).
+Inspect `/router candidates` before changing engines. Switching providers can send conversation history to a different service.
+
+- [Modes](docs/routing-modes.md) are independent: `cost`, `balanced` (default) and `quality` set preferred model/effort pairs before selection.
+- [Activity routes](docs/activity-routing.md) specialize code, debug, explore, plan, review, ops and docs. Recognized OpenAI and Claude profiles get defaults unless disabled.
+- [Fallbacks and holds](docs/user-guide.md#configure-fallbacks) limit retries to explicit eligible attempts before output. Pi owns credentials and tool permissions.
+- [Offline replay](docs/user-guide.md#export-a-decision-replay) compares decisions, not answer quality or savings. [Costs and cache estimates](docs/user-guide.md#read-costs-and-cache-data) are not bills. Classification can add latency and charges outside the generation budget.
 
 ## Optional routing advice
 
-Use Jev, Clef/Clef Flash/Clef Omni, OpenAI Decisions, or a local Ollama or llama.cpp classifier registered in Pi.
-It reads bounded recent context and advises a model and effort from your profile.
+Select one text classifier registered in Pi, for example Joey, Elephant, Jev, Clef or OpenAI Decisions.
+It reads bounded text and advises on demand and, when relevant, the goal and phase.
 The selected generation model produces the answer, not the advisor.
 
 ```mermaid
@@ -45,16 +49,16 @@ flowchart LR
     class Light,Strong generation
 ```
 
-Configure classifier credentials in Pi and approve its exact `provider/model` reference per profile. Selected text can contain private data. The router sends text only. Without an advisor, it uses a compatible local route.
+Configure classifier credentials in Pi and approve its exact `provider/model` reference per profile. Credential masking is best effort. Selected text can still contain private data. Without an advisor, it uses a compatible local route.
 [Supported models, credentials and configuration →](docs/classifier-advisor.md)
 
 The [reference config](model-router.example.json) selects pinned Jev 1.14 but leaves advice disabled until you opt in.
 Missing catalog entries need a Pi provider extension; the [optional catalog example](docs/classifier-advisor.md#1-register-missing-classifier-entries) requires Pi 1.3+.
-The router uses one selected classifier, not voting or classifier failover.
+The router never combines classifiers or fails over to another one.
 
 ## Adjust one turn
 
-Start your prompt with `morethink` or `lessthink` to move one supported effort level, `highthink` or `lowthink` to move one eligible tier, or `maxthink` or `nothink` to use the highest or lowest eligible tier. The active mode and activity still choose the route. [Prompt controls and limits →](docs/user-guide.md#adjust-one-turn-with-a-prompt-keyword)
+Start your prompt with `morethink` or `lessthink` to move one supported effort level, `highthink` or `lowthink` to move one eligible tier, or `maxthink` or `nothink` to use the highest or lowest eligible tier. Or queue `/router effort up` or `/router effort down` for the next user turn. An explicit keyword wins and consumes the queue. [Prompt controls and limits →](docs/user-guide.md#adjust-one-turn-with-a-prompt-keyword)
 
 ## Inspect routing in Pi
 
@@ -62,6 +66,8 @@ Run **`/router`** for five tabs: **Now · Routes · Classifier · Usage · Setti
 Open any tab with `/router routes`, `/router classifier`, `/router usage` or `/router settings`.
 `/router status` returns short text.
 The two-line strip is on in new sessions. `/router widget` switches to a quiet footer status instead.
+
+Earlier inspector layout (Pi 1.5 in agterm, illustrative models; 0.26 also shows engine and decision details):
 
 ```text
 ╭──────────────────────────────────────────────────────╮
@@ -80,7 +86,7 @@ The two-line strip is on in new sessions. `/router widget` switches to a quiet f
 ╰──────────────────────────────────────────────────────╯
 ```
 
-The bars `▂ ▂▄ ▂▄▆ ▂▄▆█` name the tier, `micro` to `high`, on every surface. Example adapted from Pi 1.5 in agterm with two cheap test models.
+The bars `▂ ▂▄ ▂▄▆ ▂▄▆█` name the tier, `micro` to `high`, on every surface.
 Use **Details** in Routes to expand activity overrides and fallbacks. **1–5** switches tabs except while entering numeric values or using a route picker.
 [Inspector controls](docs/user-guide.md#native-inspector) · [Classifier setup](docs/classifier-advisor.md)
 
@@ -93,52 +99,23 @@ This illustrative strip shows a low-tier choice after completion. It is not a ro
 auto · balanced (default) · classifier 807 ms
 ```
 
-The model answers and calls tools. Periodic background reviews use bounded current-loop progress; a fresh recommendation may apply at the next request. Cost sensitivity and a short horizon can hold a costly switch, while strong capability advice can override the estimate. Pins, consent and generation safeguards still apply.
-[Adaptive routing and switch policy →](docs/user-guide.md#activity-routes)
+The model answers and calls tools. Periodic background reviews use bounded current-loop progress; a fresh recommendation can apply at the next request. Table can hold a costly switch, while strong relevant advice can override the estimate. Pins, consent and generation safeguards still apply.
+[Switch policy and movement checks →](docs/routing-modes.md#tune-switching-policy)
 [Read the status and take control →](docs/user-guide.md#understand-the-result)
 
-Recent records cover 1,967 Pi responses across 25 sessions. They show route use, not guaranteed savings.
+A September 23–24, 2026 snapshot predating these engines covers 1,967 Pi responses across 25 sessions. It shows route use, not savings.
 [See the chart, cost calculations, and limits →](docs/evaluation.md)
 
-## Upgrading to 0.18.0
+## Upgrading to 0.26.0
 
-Recognized OpenAI activity defaults now use Terra at medium and cost/high.
-Quality defaults prefer a stronger model before more effort.
-**Physical models and spending can change on reload, even for existing profiles.**
-Generic user declarations and explicit activity overrides are not rewritten.
-Before upgrading, set `profiles.<name>.activityPreset: "off"` to retain legacy
-tier-mode behavior. Restart Pi or run `/reload` after updating; inspect Routes.
-See [default ownership, opt-outs and mode tables](docs/routing-modes.md#openai-default-preferences).
+Restart Pi after updating. Existing profiles default to Table. No new classifier
+approval, rating or engine setting is required. Review [migration and rollback](docs/user-guide.md#upgrade-to-026-or-roll-back)
+for runtime resets, provider holds and changes that also affect Table.
 
-## Upgrading to 0.16.0
-
-Restart Pi after updating. Configuration without `mode` routes as before.
-Project `.pi/model-router.json` files can now set only routes, `activityRouting`,
-display and `mode` (security fix). `off`/`minimal` effort at `low` and above disables that
-tier. Repeated tool failures now escalate one tier in every mode.
-[Upgrade details →](docs/user-guide.md#from-015x-to-0160)
-
-## Upgrading to 0.15.1
-
-If you installed the optional classifier-catalog extension, replace its copy
-with the updated example before restarting Pi. This fixes startup failures in
-Pi 1.3.0's bundled loader. Updating the router package alone does not update
-that separate extension; follow the [catalog update steps](docs/classifier-advisor.md#1-register-missing-classifier-entries).
-
-### From 0.14
-
-Restart Pi after updating. No routing-policy or configuration migration is required from 0.14.
-Routes and classifier controls now have their own tabs. Classifier enablement and profile approval remain in user configuration.
-History collection is still opt-in: `/router log on` collects new decisions. The inspector makes logging-off state explicit.
-Existing pins, effort settings, eligible-route safeguards and four-request review cadence remain unchanged.
-
-### From versions before 0.12.0
-
-After updating, restart Pi. Replace `/router-ui` with `/router`, and
-`/router <profile>` with `/router profile <name>`. Classifier advice now uses any Pi-registered classifier. Replace provider-specific configuration with the generic advisor model and exact per-profile approvals.
-[Classifier migration →](docs/user-guide.md#from-011x-to-012x)
-
-Old Jev/Clef/chat-classifier settings do not enable the current advisor. Follow the migration steps above even if the old file still loads without a warning.
+For older versions, see the [migration guide](docs/user-guide.md#migration).
+It covers activity defaults, project-file limits, commands and retired classifier
+settings. If you installed a separate classifier catalog, [update its copy](docs/classifier-advisor.md#1-register-missing-classifier-entries)
+separately. Updating the router does not replace it.
 
 ## Install
 

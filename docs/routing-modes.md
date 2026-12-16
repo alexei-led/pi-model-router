@@ -6,6 +6,12 @@ Keep `balanced` for normal use. Choose `cost` for a cheaper starting route,
 or `quality` for a stronger preferred model/effort pair.
 These names describe policy, not measured quality or a spending guarantee.
 
+A mode is **not** an engine. [Table, Shadow and Auto](user-guide.md#try-shadow-then-auto)
+all start from the same mode preferences. Auto can then rank different cells
+and applies your model's `autoUse` rule for that mode. A project can select a
+mode, not an engine or the restrictions. An explicit `effortPolicy: "table"`
+controls mapping within cells and does not force the Table engine.
+
 ## OpenAI default preferences
 
 With the new example ladder, the generic preferences are:
@@ -83,7 +89,7 @@ pair; it does not raise an effort setting inside a cell.
 
 Anthropic presets and arbitrary/custom/mixed providers retain this behavior;
 the router never inserts Terra into them. For exact `claude-haiku-5-5`, automatic
-quality keeps high rather than promoting it to xhigh; only medium ops may promote
+quality keeps high rather than promoting it to xhigh; only medium ops can promote
 high to xhigh. Explicit higher efforts, pins and effort overrides remain valid.
 This preference does not apply to other models or provider effort enums.
 Quality does not intentionally lower an eligible balanced route's effort on the same model.
@@ -94,7 +100,7 @@ The soft budget filters logical tiers and skips advisors, not physical models
 or prices. A normalized medium Sol cell can remain eligible over budget even
 when high also names Sol. This is not a physical-model price ceiling.
 
-Automatic mode transforms leave `micro` unchanged; explicit `modeRoutes` may override it.
+Automatic mode transforms leave `micro` unchanged; explicit `modeRoutes` can override it.
 A pin uses its generic configured tier and bypasses the mode.
 A tier-wide effort override also bypasses that tier's mode transform.
 Missing or zero prices do not prove that another model is cheaper.
@@ -113,7 +119,7 @@ The [decision matrix](decision-matrix.md) also covers pins, budgets, escalation 
 
 ### Explicit mode targets
 
-A tier or activity cell may set `modeRoutes.cost` and `modeRoutes.quality` to
+A tier or activity cell can set `modeRoutes.cost` and `modeRoutes.quality` to
 complete model/effort declarations. The cell itself remains the balanced route.
 Each target resolves its own model alias and optional `fallbacks`; it does not
 inherit capability metadata or fallbacks from the balanced model. Sparse activity
@@ -161,7 +167,7 @@ A resumed session retains an activated override. `/new` starts without one.
 4. Choose **Apply**.
 5. Close the inspector and send a new user message.
 
-**Settings changes queue for the next user message. They do not interrupt the current tool loop.**
+**Applying a mode draft queues it for the next user message.** Engine buttons and Reset learning are separate, immediate actions.
 Consumed steering and queued follow-up user messages also activate pending settings.
 Queued-but-unconsumed input and ordinary tool results do not.
 Use `/router mode` when you want next-request activation instead.
@@ -218,7 +224,9 @@ A pin, effort override, disabled activity routing or declared fallback has an ex
 Unapplied drafts do not replace the current preference.
 
 **Preferred is not a prediction of actual generation.**
-The preview assumes text input and does not know the next request's context size or account entitlement.
+The preview assumes text input. It shows rating, billing and cache declarations
+before Auto ranking, history checks or holds. It cannot know the next request's
+context size or account entitlement.
 Generation revalidates input, context and authentication.
 Advice, a switch-cost hold or temporary recovery can also change the result.
 
@@ -253,7 +261,12 @@ See [failure detection limits](user-guide.md#repeated-tool-failures).
 
 ## Tune switching policy
 
-Mode patches adjust the existing Pi switch controller. They do not copy Claude Code's vote/dwell controller.
+For fresh tool-loop reviews, the Table cost check accepts an estimated switch
+cost up to `stay × (1 + 2 × (1 − costSensitivity))` unless relevant strong advice
+overrides it. This is a tolerance for catalog estimates, not a spending limit.
+At the default balanced sensitivity of 0.5 the tolerance is twice the stay cost.
+This check does not reprice new user tasks against an old task. Auto ranks
+from accepted demand, not necessarily the result of the Table cost check.
 
 | Mode       | `costSensitivity` | `escalationHoldTurns` |
 | ---------- | ----------------: | --------------------: |
@@ -291,6 +304,47 @@ This example limits a cost-mode escalation or recovery hold to the failing turn.
 It does not disable the failure response.
 An effort-only change can increase thinking and output tokens even when the catalog price per token stays unchanged.
 See [cache and cost limits](user-guide.md#read-costs-and-cache-data).
+
+### When a proposed move waits
+
+While the same task continues, a fresh proposal can be held on an eligible
+current route (the **incumbent**). `switchPolicy.stability` defaults to on
+for Auto, off for Table. In Shadow, the Auto comparison uses Auto's default
+and generation uses Table's. An explicit boolean applies to both. These checks
+are separate from the Table cost check and do not block mandatory recovery.
+
+| Mode | `upgradeVotes` | `downgradeVotes` | `downgradeMass` | `minDwellRequests` |
+| --- | ---: | ---: | ---: | ---: |
+| `cost` | 2 | 1 | 0.65 | 4 |
+| `balanced` | 2 | 2 | 0.90 | 8 |
+| `quality` | 1 | 3 | 0.95 | 16 |
+
+Vote thresholds are integers 1–100, mass is 0–1, and dwell is 0–1000
+successful requests on the incumbent, **not** reviews or user turns. Each
+fresh, validated recommendation for the same move can supply one vote. Reuse
+adds none. Votes do not transfer to a competing proposal, new task, changed
+policy, branch, session or different actual route. Across user turns, the
+classifier must confirm continuation of an anchored goal.
+
+Direction compares capability scores when both are known, otherwise tiers.
+A change of cell with identical model and effective effort needs no gate.
+
+- **Upgrade:** wait for votes, not dwell. A confident top-choice recommendation
+  above the incumbent can move immediately at `strongAdviceConfidence`, or
+  when both the recommendation and target jump at least two tiers. Cumulative
+  probability alone cannot trigger this exception.
+- **Downgrade:** require fresh accepted activity and phase evidence of progress
+  (`verify`, `execute` or `report`), sufficient route probability, votes, dwell
+  and a strictly cheaper estimated horizon. Probability is the chosen option's
+  mass or the cumulative mass for a cumulative choice, not the confidence score.
+  A new notification or stale phase cannot establish progress. Without activity
+  and phase questions a same-task downgrade can therefore stay held.
+- **Equal capability:** require dwell and a strictly cheaper horizon. An unknown
+  or break-even comparison cannot establish payback.
+
+Use **Now → Candidates** to compare target versus selection and **Settings**
+for effective thresholds. `votes`, `progress`, `mass`, `dwell` and `payback`
+are movement holds, not provider quota errors. See [catalog assumptions](user-guide.md#compare-a-switch-with-staying).
 
 ## Verification and limits
 

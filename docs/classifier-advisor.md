@@ -12,6 +12,11 @@ A model appearing in the catalog does not prove that its credentials or server w
 
 | Classifier                  | Canonical reference                               | Setup                                                            |
 | --------------------------- | ------------------------------------------------- | ---------------------------------------------------------------- |
+| Joey | `openrouter/baseten/joey-1` | OpenRouter via Pi |
+| Elephant | `openrouter/baseten/elephant-1` | OpenRouter via Pi |
+| Clef 2 | `openrouter/cloudflare/clef-2` | OpenRouter, not the direct Workers AI provider |
+| Jev via OpenRouter | `openrouter/typesafe/jev-1.14` | OpenRouter, not the direct TypeSafe provider |
+| Microsoft Decision | `github-copilot/microsoft-decision-1` | GitHub Copilot via Pi |
 | Jev 1.14, pinned version    | `typesafe/jev-1.14.0`                             | Register if absent; TypeSafe API key                             |
 | Jev, provider-managed alias | `typesafe/jev-latest`                             | Pi's built-in TypeSafe classifier; alias can change              |
 | Clef                        | `cloudflare-workers-ai/@cf/cloudflare/clef`       | Cloudflare API key and account ID                                |
@@ -25,12 +30,18 @@ Other Pi-registered text classifiers work through the same path. The router
 does not limit selection to this table. It does not combine classifier answers
 or fail over to a second classifier.
 
+The [disabled classifier example](examples/router-026/classifiers.json) lists
+seven exact approval examples. Pi 1.10.0's public catalog listed all seven;
+the locked Pi 1.5.2 catalog listed six, including Joey and Elephant but **not**
+OpenRouter Clef 2. These are [registration checks](examples/router-026/README.md#catalog-checks),
+not provider tests. Keep only the approval you intend to grant. A generation
+registration does not establish a text classifier with the same name.
+
 ### Pinning Jev 1.14
 
 Use `typesafe/jev-1.14.0` to request that exact version.
-[TypeSafe's model documentation](https://docs.typesafe.ai/models) currently
-points `jev-latest` at 1.13 and `jev-preview` at 1.14.
-Jev 1.14 uses the same System One choice-question contract. TypeSafe reports multilingual and Box improvements for 1.14. Same-price pilot parity does not establish better router decisions.
+Do not assume `jev-latest` or `jev-preview` stays on a particular version.
+Check [TypeSafe's model documentation](https://docs.typesafe.ai/models).
 
 The reference configuration selects Jev 1.14 as an example but leaves the advisor
 disabled. The router itself has no default classifier. A configured reference
@@ -113,6 +124,7 @@ Keep credentials in Pi, never in `model-router.json`.
 Run `/login` and choose the provider's API-key method, or use the environment
 variables below. Local Ollama does not require a real API key.
 
+- **OpenRouter or GitHub Copilot:** authenticate the corresponding provider in Pi. Approval is specific to that provider.
 - **TypeSafe:** configure the provider through Pi, or set `TYPESAFE_API_KEY`.
 - **Cloudflare:** configure the key and account ID through Pi, or set
   `CLOUDFLARE_API_KEY` and `CLOUDFLARE_ACCOUNT_ID`.
@@ -195,7 +207,7 @@ Replace the **generation** references with models available in your Pi setup.
 They are not the classifier model.
 
 `profiles.<name>.advisor.models` is an approval list, not a fallback chain.
-Only the globally selected classifier receives text. An empty list disables
+Only the current selection (user setting or session override) receives text. An empty list disables
 advice for that profile. Approval for one profile does not approve another.
 
 References must be exact `provider/model-id` values. Router aliases such as
@@ -216,7 +228,7 @@ Then run:
 ```
 
 Send a new user request, then inspect `/router` or `/router log`.
-The **Now** section shows the physical generation model.
+The **Now** section distinguishes the selected route from the delegated model.
 Pi's normal model label can remain `router/personal` while the physical route changes.
 
 `/router log on` starts collecting new decisions immediately. Use
@@ -265,13 +277,6 @@ missing profile approval. It labels the active selection separately from the
 last observed operation's model, source and profile. Diagnostics remain available
 with logging off. **Eligible to ask** is not an authentication attestation.
 
-```text
-Not approved for this profile · edit user configuration
-Active model: typesafe/jev-1.14.0
-Classifier enabled: true · profile auto
-Last observed advice: deadline · 10 s
-```
-
 See [inspector controls](user-guide.md#native-inspector).
 
 ## Advisor configuration reference
@@ -314,7 +319,13 @@ profiles retain their own thresholds. Project files cannot override them.
 
 The default deadline is 10 seconds and covers local context preparation plus classification. Caller cancellation aborts the operation and does not start generation. Pi retries according to `advisor.maxRetries` (default 1 retry), within the same total router deadline.
 
-An initial user request makes one approved `modelRegistry.classify()` operation and awaits it. On valid tool continuations, the router can make a separate background review every `advisor.reviewEveryRequests` requests (default 4; 0 disables). It never waits for that review before generation. A completed review is eligible only on the immediately following request; otherwise it expires. Session/branch/turn/config/policy/matrix changes or a changed message prefix invalidate it. Appended evidence expires phase advice even when tier/goal advice remains valid; stale verify/execute cannot switch newer work to ops. Failed, uncertain or stale reviews keep the eligible incumbent instead of resetting a running task to the baseline. Initial new-user advice is not held by the previous task's cache economics; fresh in-loop proposals use the [switch policy](user-guide.md#read-costs-and-cache-data). Every completed review's allowlisted diagnostics can enter retained history, including reviews that never apply; unknown or late/unreported costs remain unknown, not free.
+An eligible initial user request makes one approved `modelRegistry.classify()` operation and awaits it. On valid tool continuations, the router can make a separate background review every `advisor.reviewEveryRequests` requests (default 4; 0 disables). It never waits for that review before generation. A completed review is eligible only on the immediately following request; otherwise it expires. Session/branch/turn/config/policy/matrix changes or a changed message prefix invalidate it. Appended evidence expires phase advice even when tier/goal advice remains valid; stale verify/execute cannot switch newer work to ops. Failed, uncertain or stale reviews keep the eligible incumbent instead of resetting a running task to the baseline. The [switch policy](routing-modes.md#tune-switching-policy) distinguishes new tasks from confirmed continuations. Every completed review's allowlisted diagnostics can enter retained history, including reviews that never apply; unknown or late/unreported costs remain unknown, not free.
+
+These rules describe **advice**, not the final model. [Auto](user-guide.md#how-auto-ranks-routes)
+uses the validated tier as demand and can select a different cell. Shadow
+compares that policy locally with Table; it never sends a second request.
+A one-turn effort queue or prompt keyword can still allow initial advice but
+suppresses route reviews for the controlled turn.
 
 Both initial choices and reviews use one approved `modelRegistry.classify()` operation. Normally it
 asks the existing typed `route` choice among eligible tier representatives and
@@ -325,7 +336,7 @@ phase. When there is no confirmed current-turn anchor, the same operation also
 asks whether the request independently establishes a new task or continues prior
 work. Only positive new-task evidence can seed an anchor; no anchor is not evidence
 of a new task.
-These answers are not multiplied into a joint distribution. Pi may implement the
+These answers are not multiplied into a joint distribution. Pi can implement the
 operation using several bounded HTTP requests.
 
 The goal is the requested final deliverable: an implementation, required fix,
@@ -339,14 +350,13 @@ reaches `probabilityThreshold`. Abstention counts toward the eligible baseline
 on an initial request and toward the running tier during a tool-loop review;
 it does not help a review justify a downshift.
 
-The router keeps the reference tier if a cumulative proposal would move above
+The router keeps the reference tier if a cumulative proposal moves above
 both that tier and the classifier's top choice. For example, with a medium
-baseline, a low-confidence medium choice cannot jump to high just to reach the
+baseline, a low-confidence medium choice cannot jump to high to reach the
 cumulative threshold. The reference is the baseline on an initial request and
 the incumbent on a review. An independently accepted activity can still choose
 a cell at the retained tier. The inspector's `choice` and `selectedTier` describe
-the classifier; compare them with the tier actually run. Valid in-loop changes
-still go through the switch-cost policy.
+the classifier; compare them with the tier actually run. Table applies the switch-cost check to fresh in-loop proposals.
 
 Goal, phase and continuity require their own valid choice/distribution and
 confidence at or above `confidenceThreshold`; they never use the cumulative
@@ -366,7 +376,7 @@ rather than blindly replacing it with inherited generic; price is not capability
 The accepted engineering preference remains runtime-only and separate from the
 physical plan. Valid continuations reuse it when repeated failures raise the
 tier, resolving the new tier's floor and reset ownership again. Refused advice
-may update diagnostics but cannot replace this accepted preference.
+can update diagnostics but cannot replace this accepted preference.
 Ops with `report`, uncertain, missing, malformed or low-confidence phase retains
 an eligible incumbent on continuations; fresh uncertainty uses the conservative
 baseline. It cannot introduce a new ops discount or cold hop.
@@ -379,8 +389,8 @@ labels with goal/phase effective-activity counts.
 
 Missing, malformed, low-confidence or `uncertain` goal activity keeps valid tier advice but uses that tier's
 generic plan; if it is unavailable, use the deterministic eligible baseline.
-Invalid tier advice or a whole classifier error goes directly to baseline, never
-to another advisor. Representative IDs cannot themselves authorize a physical
+Invalid tier advice or a classifier error uses the initial baseline or retains
+the eligible review incumbent, never another advisor. Representative IDs cannot themselves authorize a physical
 target. Generation revalidates each attempt in the selected cell's immutable plan.
 
 One tier with distinct activity plans asks `activity` and `phase`, without `route`. One effective plan
@@ -389,6 +399,24 @@ and selection behavior. An effort override that erases activity differences also
 removes the activity question.
 
 A profile pin and soft-budget policy bypass advice. One effective plan bypasses advice. Tool continuations reuse a valid route unless an eligible background review is ready at the next request. The advisor cannot introduce a route or change generation permissions.
+
+### Temporary classifier outages
+
+Initial calls and reviews share a runtime circuit for the same profile,
+classifier settings and approval. Three consecutive transient outcomes
+(network errors, deadlines, HTTP 408, 429 or 5xx) pause calls for 30 seconds.
+Retries within an operation are not separate votes or outages. During the pause
+advice is unavailable: initial selection uses the baseline and a valid review
+keeps the incumbent. No backup classifier runs.
+
+After cooldown the next eligible call tests recovery; concurrent calls cannot
+start another probe. Another transient failure restarts the pause. A completed
+non-transient outcome clears the streak. Caller cancellation, missing approval
+and stale completions do not count as outages. The circuit holds at most 64
+identities and resets on configuration replacement or provider disposal. This
+is separate from [generation holds](user-guide.md#share-a-quota-hold-across-models).
+Readiness alone does not mean Pi made a network request. Retained latency and
+outcome counts on **Classifier** span profiles and classifiers, not accuracy.
 
 ## Goals, steering and notifications
 
@@ -450,9 +478,38 @@ cancellation and advice freshness checks keep their existing precedence.
 
 ## Privacy
 
-A classifier call sends the current user request, a bounded runtime goal anchor when available, and bounded recent assistant text and permitted text tool results, including the current tool loop, and configured previous dialogue. `advisor.context.currentLoopMessages` bounds current-loop messages (default 8). When loop messages exist, half the text budget is reserved for the goal so recent progress can remain visible. `toolResults` defaults to `last-error`: only the latest result when it failed. `last` sends one latest result, `none` excludes results, and opt-in `recent` sends bounded results from the current-loop window. Successful current-loop results do not revive a previous task's old error. History, tool text and the anchor share the total text budget; the anchor is at most 256 estimated tokens and one quarter of the configured state budget. The extension excludes system prompts, tool definitions, thinking, tool arguments, image/binary blocks, and raw router configuration. Text filtering is **not redaction**; selected conversation text can contain private information.
+The classifier gets bounded text, not the whole Pi transcript:
 
-Classifier models that accept images are supported by Pi, but the router does not attach transcript images to classification requests. Use explicit user/profile configuration to control whether the router sends text to an external classifier.
+- The current request and any runtime goal anchor. The anchor is limited to
+  256 estimated tokens and one quarter of `maxStateTokens`. With current-loop
+  messages, the request excerpt uses at most half the remaining text budget.
+- Recent user and assistant dialogue, including notifications. The current
+  loop window defaults to eight messages. Previous dialogue, current progress,
+  the anchor and tool evidence share the total text budget.
+- `toolResults: "last-error"` (default) includes the latest tool result only if
+  it failed. `last` allows the latest result regardless of success. `recent`
+  allows multiple results in the current loop window. With no current-loop
+  tool result, the previous turn's last result can qualify **even with
+  `previousTurns: 0`**. Use `toolResults: "none"` to exclude tool evidence.
+  A successful current-loop result does not revive a previous error.
+
+The router excludes system prompts, tool definitions, thinking blocks, tool
+arguments, image/binary blocks and raw router configuration.
+
+Before clipping classifier excerpts, the router masks common credential
+patterns, including authorization headers, key/value assignments, recognizable
+tokens, URL credentials and private-key blocks (including split blocks).
+It filters current text, dialogue, goal anchors and permitted success or error
+tool text. It checks the final request against the 28,000 estimated token limit
+and any smaller known classifier window, including typed metadata. The request
+also contains the choice rubric, candidate identifiers, model references and
+efforts.
+
+**Masking can miss secrets and personal data.** It is not a confidentiality
+boundary. It does not sanitize the original Pi transcript or generation input.
+User or assistant text can still contain copied output. Leave advice disabled if the
+selected provider must not see this material. Neither Auto nor logging grants
+consent.
 
 The router retains allowlisted local model identity, numeric usage/cost diagnostics, and route-selection results. It discards provider error text and classifier explanations. Pi remains responsible for authentication and model execution.
 
@@ -463,9 +520,9 @@ The router retains allowlisted local model identity, numeric usage/cost diagnost
 | `Classifier unavailable → baseline`                      | Check registration, Pi credentials, `advisor.enabled` and the active profile's exact approval. Initial advice failure uses the baseline; a failed background review keeps the eligible incumbent. |
 | Authentication or API error                              | Configure credentials in Pi, not router configuration. For OpenAI, use API-key authentication rather than ChatGPT/Codex subscription tokens.                                                      |
 | Timeout                                                  | Raise `advisor.timeoutMs` within its documented range, or choose a faster configured classifier. Local model loading also consumes the deadline.                                                  |
-| Model does not appear in Settings                        | Register it in Pi first, then `/reload` after adding a provider extension. The router cannot create a classifier from a name alone.                                                               |
+| Model does not appear in Classifier                        | Register it in Pi first, then `/reload` after adding a provider extension. The router cannot create a classifier from a name alone.                                                               |
 | Selecting a model still does not run it                  | The inspector cannot enable the advisor or grant approval. Update user configuration, then `/router reload`.                                                                                      |
-| Enabled and approved, but no classifier call             | Check for a pin, an exceeded soft generation budget or only one effective eligible plan. These bypass advice.                                                                                     |
+| Enabled and approved, but no classifier call             | Check pins, budget, eligible plan count and the [outage cooldown](#temporary-classifier-outages).                                                                                     |
 | The model name does not change                           | Tiers can use one physical model with different effort. Inspect actual tier/effort in Now, not only Pi's logical `router/<profile>` label.                                                        |
 | Jev still uses 1.13                                      | Use the pinned `typesafe/jev-1.14.0` reference instead of assuming `jev-latest` resolves to 1.14.                                                                                                 |
 | Ollama is listed but requests fail                       | Confirm the server is running, Nimble is downloaded, and the configured endpoint supports `/v1/systemone`. A catalog entry is not a server health check.                                          |
