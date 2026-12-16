@@ -55,6 +55,7 @@ import {
   retainPlanAttempts,
   selectBaselinePlan,
   stepPlanEffort,
+  withRetainedPlan,
 } from './routing';
 import { evaluateSwitch } from './switch-policy';
 import type {
@@ -1437,11 +1438,6 @@ export const prepareRouterRequest = async (
     return matrix;
   };
   let matrix = matrixFor(contextTokens);
-  let currentMatrix = matrix;
-  const available = () => {
-    currentMatrix = matrixFor(contextTokens, input.getCurrentMode().mode);
-    return currentMatrix;
-  };
   const turn = input.identity.turn;
   let policy = JSON.stringify([basePolicy, recovering]);
   let continuationRoute = toolContinuation
@@ -1487,7 +1483,6 @@ export const prepareRouterRequest = async (
           },
         });
         matrix = recoveredMatrix;
-        currentMatrix = matrix;
         policy = JSON.stringify([basePolicy, recovering]);
         continuationRoute = {
           plan,
@@ -1520,10 +1515,26 @@ export const prepareRouterRequest = async (
   const validContinuation =
     !toolContinuation || continuationRoute !== undefined;
   const incumbent = continuationRoute;
+  // Keep the full matrix for the next review if this request changes cells.
+  let currentMatrix = withRetainedPlan(matrix, incumbent?.plan);
+  const refreshMatrix = (
+    mode = input.getCurrentMode().mode,
+    recovery?: boolean,
+  ) => {
+    matrix = matrixFor(contextTokens, mode, recovery);
+    currentMatrix = withRetainedPlan(matrix, incumbent?.plan);
+    return currentMatrix;
+  };
   selected ??= baselineRoute(input, matrix, toolContinuation);
   input.cache.clearReviewsExcept(turn);
   const requestCount = turn ? input.cache.requestCount(turn) : 0;
-  const stamp = reviewStamp(input, matrix, selected, policy, requestCount);
+  const stamp = reviewStamp(
+    input,
+    currentMatrix,
+    selected,
+    policy,
+    requestCount,
+  );
   const reviewResult =
     turn &&
     toolContinuation &&
@@ -1534,8 +1545,8 @@ export const prepareRouterRequest = async (
       : undefined;
   selected = await chooseAdvisorRoute(
     input,
-    matrix,
-    available,
+    currentMatrix,
+    refreshMatrix,
     selected,
     policy,
     toolContinuation,
@@ -1583,7 +1594,7 @@ export const prepareRouterRequest = async (
     });
     recovery ||= !!hold.floor && !hold.costRecovery && !budget;
     if (recovery && !recovering && !heldFloor && engine === 'auto')
-      currentMatrix = matrixFor(contextTokens, mode, true);
+      refreshMatrix(mode, true);
     selected = applyEscalation(
       input,
       selected,
@@ -1627,7 +1638,7 @@ export const prepareRouterRequest = async (
   if (toolContinuation && !mustContinueGoogle)
     scheduleBackgroundReview(
       input,
-      currentMatrix,
+      withRetainedPlan(matrix, selected.plan),
       selected,
       policy,
       requestCount,

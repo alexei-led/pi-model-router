@@ -761,6 +761,10 @@ export const buildRouteMatrix = (
         });
       }),
   );
+  return matrixFromPlans(plans);
+};
+
+const matrixFromPlans = (plans: RoutePlan[]): RouteMatrix => {
   const representatives = BASELINE_TIER_ORDER.flatMap((tier) => {
     const plan = plans.find((entry) => entry.tier === tier);
     return plan ? [plan] : [];
@@ -780,6 +784,19 @@ export const buildRouteMatrix = (
     ),
   });
 };
+
+/** Reviews and engine selection must see the same attempts as the validated continuation. */
+export const withRetainedPlan = (
+  matrix: RouteMatrix,
+  plan: RoutePlan | undefined,
+): RouteMatrix =>
+  plan?.sourcePlanId
+    ? matrixFromPlans(
+        matrix.plans.map((source) =>
+          source.id === plan.sourcePlanId ? plan : source,
+        ),
+      )
+    : matrix;
 
 export const selectBaselinePlan = (
   profileName: string,

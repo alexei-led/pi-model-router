@@ -184,6 +184,105 @@ describe('continuation after a provider hold expires', () => {
     },
   );
 
+  it.each([
+    ['table', 'high', 'confirm'],
+    ['shadow', 'high', 'confirm'],
+    ['auto', 'high', 'confirm'],
+    ['shadow', 'medium', 'retain'],
+    ['auto', 'medium', 'retain'],
+    ['table', 'medium', 'move'],
+  ] as const)(
+    '%s review of %s can %s without restoring a released retry to the incumbent',
+    async (engine, tier, outcome) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const s = fixture(['test/small', 'test/fallback'], tier);
+      const profile = required(s.state.currentConfig.profiles.balanced);
+      profile.engine = engine;
+      profile.medium = { model: 'test/small', thinking: 'low' };
+      if (outcome === 'retain') {
+        profile.switchPolicy = { stability: true };
+        s.state.currentConfig.models = {
+          deep: { model: 'test/deep', capability: { medium: 3 } },
+        };
+      }
+      required(s.state.currentConfig.advisor).reviewEveryRequests = 1;
+
+      // Put only the middle attempt on hold before starting the high loop.
+      s.state.pinnedTierByProfile.balanced = 'medium';
+      s.delegate.mockReturnValueOnce(busy());
+      expect((await consume(s.stream(userContext()))).result.stopReason).toBe(
+        'error',
+      );
+      delete s.state.pinnedTierByProfile.balanced;
+      expect(s.state.getActiveHolds?.()).toMatchObject([
+        { scope: 'test/small' },
+      ]);
+      const context = userContext('next', 2);
+      expect((await s.advance(context)).targetModelId).toBe('deep');
+      vi.setSystemTime(Date.now() + 16_000);
+      expect(s.state.getActiveHolds?.()).toEqual([]);
+      expect((await s.advance(context)).reuse).toBe('continuation');
+      await s.waitForReviews(1);
+
+      s.delegate.mockClear();
+      if (outcome !== 'move') s.delegate.mockReturnValueOnce(failure());
+      const reviewed = await s.advance(context);
+      expect(reviewed.adviceSource).toBe('review');
+      const { input, result } = required(reviewed.engine);
+      expect(input.advice?.tier).toBe(tier);
+      if (outcome === 'retain') {
+        expect(input.tableId).not.toBe(input.incumbentId);
+        expect(result.servedId).toBe(input.incumbentId);
+        expect(result.shadow ?? result).toMatchObject({
+          reason: 'ranked',
+          servedId: input.incumbentId,
+        });
+      }
+      expect(
+        s.delegate.mock.calls.map(([target, , options]) => [
+          target.id,
+          options?.reasoning,
+        ]),
+      ).toEqual(
+        outcome === 'move'
+          ? [['small', 'low']]
+          : [
+              ['deep', 'medium'],
+              ['fallback', 'medium'],
+            ],
+      );
+      if (outcome === 'move') {
+        await s.waitForReviews(2);
+        expect(await s.advance(context)).toMatchObject({
+          adviceSource: 'review',
+          tier: 'medium',
+        });
+      }
+    },
+  );
+
+  it('reviews the retained primary instead of a newly released model', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const s = fixture(['test/small', 'test/fallback']);
+    s.delegate.mockReturnValueOnce(busy());
+    await s.advance(userContext('first'));
+    const context = userContext('next', 2);
+    expect((await s.advance(context)).targetModelId).toBe('small');
+    vi.setSystemTime(Date.now() + 16_000);
+    await s.advance(context);
+    await s.advance(context);
+    await s.waitForReviews(1);
+    const review = required(vi.mocked(s.registry.classify).mock.calls.at(-1));
+    expect(Object.keys(required(review[1].questions.route).criteria)).toContain(
+      'high|test%2Fsmall|medium',
+    );
+    expect(await s.advance(context)).toMatchObject({
+      adviceSource: 'review',
+      targetModelId: 'small',
+      thinking: 'medium',
+    });
+  });
+
   it('retains the ordered stepped retries but not a released fallback through successive holds', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const s = fixture([
