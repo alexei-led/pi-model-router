@@ -457,7 +457,9 @@ const routerExtension = (pi: ExtensionAPI) => {
       if (ctx.model && ctx.model.provider !== 'router') {
         lastNonRouterModel = `${ctx.model.provider}/${ctx.model.id}`;
       }
+      const epoch = requestEpoch;
       const success = await setModelInternally(routerModel);
+      if (epoch !== requestEpoch || !ownsContext(ctx)) return false;
       if (!success) {
         ctx.ui.notify(`Failed to switch to router/${profileName}`, 'error');
         return false;
@@ -486,39 +488,7 @@ const routerExtension = (pi: ExtensionAPI) => {
 
   actions.reloadConfig();
 
-  const restorePersistedControls = (
-    savedState: RouterPersistedState,
-    hasExplicitStartupModel: boolean,
-  ) => {
-    if (!hasExplicitStartupModel) {
-      selectedProfile = resolveProfileName(
-        currentConfig,
-        savedState.selectedProfile,
-      );
-      routerEnabled = savedState.enabled && selectedProfile !== undefined;
-    }
-    if (savedState.pinByProfile) {
-      Object.assign(pinnedTierByProfile, savedState.pinByProfile);
-    }
-    if (savedState.thinkingByProfile) {
-      Object.assign(
-        thinkingByProfile,
-        structuredClone(savedState.thinkingByProfile),
-      );
-    }
-    modeOverride = savedState.modeOverride;
-    if (savedState.pinTier && selectedProfile) {
-      pinnedTierByProfile[selectedProfile] = savedState.pinTier;
-    }
-    debugEnabled = savedState.debugEnabled ?? debugEnabled;
-    widgetEnabled = savedState.widgetEnabled ?? widgetEnabled;
-    if (!hasExplicitStartupModel) {
-      lastNonRouterModel = savedState.lastNonRouterModel ?? lastNonRouterModel;
-    }
-    accumulatedCost = savedState.accumulatedCost ?? 0;
-  };
-
-  const restoreBranchObservations = (
+  const restoreBranchState = (
     ctx: ExtensionContext,
     allowLegacy: boolean,
     hasExplicitStartupModel = false,
@@ -538,6 +508,30 @@ const routerExtension = (pi: ExtensionAPI) => {
             : value.ownerSessionId === ownerSessionId),
       );
 
+    // Commands, provider and UI share these maps. Replace their contents in place.
+    for (const key of Object.keys(pinnedTierByProfile)) {
+      delete pinnedTierByProfile[key];
+    }
+    for (const key of Object.keys(thinkingByProfile)) {
+      delete thinkingByProfile[key];
+    }
+    Object.assign(pinnedTierByProfile, savedState?.pinByProfile);
+    Object.assign(
+      thinkingByProfile,
+      structuredClone(savedState?.thinkingByProfile),
+    );
+    if (savedState?.pinTier) {
+      // The legacy pin belongs to the saved profile, not necessarily Pi's current one.
+      const profile = resolveProfileName(
+        currentConfig,
+        savedState.selectedProfile,
+      );
+      if (profile) pinnedTierByProfile[profile] = savedState.pinTier;
+    }
+    modeOverride = savedState?.modeOverride;
+    debugEnabled = savedState?.debugEnabled ?? currentConfig.debug ?? false;
+    widgetEnabled = savedState?.widgetEnabled ?? true;
+    accumulatedCost = savedState?.accumulatedCost ?? 0;
     debugHistory =
       savedState?.debugHistory
         ?.slice(-MAX_DEBUG_HISTORY)
@@ -582,36 +576,27 @@ const routerExtension = (pi: ExtensionAPI) => {
       ctx.model?.provider === 'router'
         ? resolveProfileName(currentConfig, ctx.model.id)
         : resolveProfileName(currentConfig, selectedProfile);
-    // Clear in-place to keep references intact
-    for (const key of Object.keys(pinnedTierByProfile)) {
-      delete pinnedTierByProfile[key];
-    }
-    for (const key of Object.keys(thinkingByProfile)) {
-      delete thinkingByProfile[key];
-    }
-    widgetEnabled = true;
-    // Owner-fenced restore below is the only way an override returns.
-    modeOverride = undefined;
     engineOverride = undefined;
-    debugHistory = [];
-    accumulatedCost = 0;
     lastNonRouterModel =
       ctx.model && ctx.model.provider !== 'router'
         ? `${ctx.model.provider}/${ctx.model.id}`
         : lastNonRouterModel;
-    lastDecision = undefined;
-
-    await actions.ensureValidActiveRouterProfile(ctx);
-    if (restoringEpoch !== requestEpoch || !ownsContext(ctx)) return;
-
-    const savedState = restoreBranchObservations(
+    const savedState = restoreBranchState(
       ctx,
       startReason !== 'fork' && startReason !== 'new',
       hasExplicitStartupModel,
     );
 
-    if (savedState) {
-      restorePersistedControls(savedState, hasExplicitStartupModel);
+    await actions.ensureValidActiveRouterProfile(ctx);
+    if (restoringEpoch !== requestEpoch || !ownsContext(ctx)) return;
+
+    if (savedState && !hasExplicitStartupModel) {
+      selectedProfile = resolveProfileName(
+        currentConfig,
+        savedState.selectedProfile,
+      );
+      routerEnabled = savedState.enabled && selectedProfile !== undefined;
+      lastNonRouterModel = savedState.lastNonRouterModel ?? lastNonRouterModel;
     } else if (
       ctx.model?.provider === 'router' &&
       (startReason === 'startup' || startReason === 'new') &&
@@ -732,12 +717,27 @@ const routerExtension = (pi: ExtensionAPI) => {
     ownerController.abort();
     ownerController = new AbortController();
     requestEpoch += 1;
+    isInternalModelSwitch = false;
+    ignoreStartupThinkingEvent = false;
     engineOverride = undefined;
     effortQueue.clear();
-    resetObservations();
+    replay.reset();
     lastPersistedSnapshot = undefined;
     lastExtensionContext = ctx;
-    restoreBranchObservations(ctx, !ownerSessionId);
+    const savedState = restoreBranchState(ctx, !ownerSessionId);
+    // Pi changes the branch, not the active model. Do not switch or append on navigation.
+    const active = ctx.model;
+    selectedProfile = resolveProfileName(
+      currentConfig,
+      active?.provider === 'router' ? active.id : savedState?.selectedProfile,
+    );
+    routerEnabled =
+      active?.provider === 'router' && selectedProfile !== undefined;
+    lastNonRouterModel =
+      active && active.provider !== 'router'
+        ? `${active.provider}/${active.id}`
+        : savedState?.lastNonRouterModel;
+    ctx.ui.setHiddenThinkingLabel?.();
     routerUI.reset();
     actions.registerRouterProvider();
     actions.updateStatus(ctx);
