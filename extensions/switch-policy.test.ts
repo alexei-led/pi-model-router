@@ -309,6 +309,22 @@ describe('evaluateSwitch with live economics', () => {
     ).toBe('strong-advice');
   });
 
+  it('uses the lower stay scenario for both the review allowance and diagnostics with unknown cache', () => {
+    const result = evaluateSwitch({
+      ...base,
+      config,
+      proposedModel: model('other', { cost: current.cost }),
+      economics: { current: {}, proposed: base.economics.proposed },
+    });
+    expect(result.diagnostic.reason).toBe('cost-held');
+    expect(result.diagnostic.stayUsd).toBeCloseTo(5 * 0.14, 10);
+    expect(result.diagnostic.incrementalUsd).toBeCloseTo(1.15, 10);
+    expect(result.diagnostic.steadyDeltaUsd).toBeCloseTo(0, 10);
+    expect(result.estimate?.horizonDeltaUsd).toBe(
+      result.diagnostic.incrementalUsd,
+    );
+  });
+
   it('does not fall through to legacy prices for an unsupported explicit write tariff', () => {
     const proposedModel = model('cheap', {
       cost: { ...cheap.cost, cacheWrite: 0 },

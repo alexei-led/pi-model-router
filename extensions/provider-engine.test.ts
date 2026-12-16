@@ -23,6 +23,7 @@ import {
   setup,
   userContext,
 } from './test/provider-harness';
+import { runtimeCosts } from './test/runtime-catalog';
 import type { RouterActivity, RoutingDecision, RoutingEngine } from './types';
 
 const fixture = (
@@ -576,6 +577,83 @@ describe('successful native evidence', () => {
     },
   );
 
+  it.each([
+    [5, 'explicit', 0.195, 'payback'],
+    [8, 'explicit', 0.24, 'payback'],
+    [9, 'explicit', 0.255, 'ranked'],
+    [5, 'unknown', 0.675, 'payback'],
+  ] as const)(
+    'ranks by upper costs but requires strict Sol → Terra savings over %i requests with %s target cache',
+    async (horizonRequests, mode, upper, reason) => {
+      const s = fixture();
+      s.profile.switchPolicy = {
+        horizonRequests,
+        minDwellRequests: 0,
+        downgradeVotes: 1,
+      };
+      required(s.modelsByName.deep).cache = undefined;
+      required(s.modelsByName.small).cache = { mode };
+      required(s.modelsByName.primary).capability = undefined;
+      for (const target of s.models) target.contextWindow = 128_000;
+      required(s.registry.find('test', 'deep')).cost = required(
+        runtimeCosts['gpt-6.2-sol'],
+      );
+      required(s.registry.find('test', 'small')).cost = required(
+        runtimeCosts['gpt-6.1-terra'],
+      );
+      const reply = message({ model: 'deep' });
+      // The next one-token user message brings the prompt to exactly 100k.
+      Object.assign(reply.usage, {
+        input: 97_999,
+        output: 2_000,
+        totalTokens: 99_999,
+      });
+      s.delegate.mockReturnValueOnce(
+        events({ type: 'done', reason: 'stop', message: reply }),
+      );
+      s.answer.tier = 'high';
+      expect((await s.turn()).model).toBe('deep');
+      s.answer.tier = 'low';
+      s.answer.phase = 'report';
+      const result = await s.turn('go');
+      const { input } = s.snapshot();
+      const stay = required(
+        input.candidates.find((c) => c.id === input.incumbentId),
+      );
+      const move = required(
+        input.candidates.find((c) => c.id === s.route('small').id),
+      );
+      expect(stay.horizonUpperUsd).toBeCloseTo(0.27 * horizonRequests, 10);
+      expect(move.horizonUpperUsd).toBeCloseTo(upper, 10);
+      expect(move.horizonDeltaUsd).toBeCloseTo(
+        upper - 0.03 * horizonRequests,
+        10,
+      );
+      expect(s.snapshot().result).toMatchObject({
+        proposedId: move.id,
+        reason,
+      });
+      expect(result.model).toBe(reason === 'ranked' ? 'small' : 'deep');
+      expect(replayDecision(s.decision()).step.baseline.reason).toBe(reason);
+    },
+  );
+
+  it('does not infer payback when the incumbent has no usable read tariff', async () => {
+    const s = fixture();
+    s.profile.switchPolicy = { minDwellRequests: 0, downgradeVotes: 1 };
+    required(s.modelsByName.deep).cache = { mode: 'unknown' };
+    required(s.registry.find('test', 'deep')).cost.cacheRead = 0;
+    s.answer.tier = 'high';
+    expect((await s.turn()).model).toBe('deep');
+    s.answer.tier = 'low';
+    s.answer.phase = 'report';
+    expect((await s.turn()).model).toBe('deep');
+    expect(s.snapshot().result.reason).toBe('payback');
+    expect(s.route('deep').price).toBeUndefined();
+    expect(s.route('small').price?.upperUsd).toBeGreaterThan(0);
+    expect(s.route('small').comparison).toBeUndefined();
+  });
+
   it('requires fresh semantic progress, probability and payback to downgrade a continuing goal', async () => {
     const s = fixture();
     s.profile.switchPolicy = { minDwellRequests: 0, downgradeVotes: 1 };
@@ -926,6 +1004,13 @@ describe('matrix and dispatch boundaries', () => {
     await s.turn();
     await s.turn();
     const comparison = required(s.route('small').comparison);
+    const target = required(
+      s.snapshot().input.candidates.find((c) => c.id === s.route('small').id),
+    );
+    expect(target.horizonUpperUsd).toBe(comparison.appliedSwitchUsd);
+    expect(target.horizonDeltaUsd).toBe(
+      comparison.appliedSwitchUsd - comparison.stay.lowerUsd,
+    );
     expect(comparison.stay.outputTokens).toBe(10);
     expect(comparison.move.outputTokens).toBe(30);
     expect(comparison.returnPenaltyUsd).toBeGreaterThan(0);

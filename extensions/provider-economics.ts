@@ -161,7 +161,7 @@ export const createRequestEconomics = (input: RequestFacts) => {
       coldFirstUsd: price?.coldUsd,
       horizonUpperUsd: comparison?.appliedSwitchUsd ?? price?.upperUsd,
       horizonDeltaUsd:
-        comparison && comparison.appliedSwitchUsd - comparison.stay.upperUsd,
+        comparison && comparison.appliedSwitchUsd - comparison.stay.lowerUsd,
       score: rating?.score,
     };
     return { price, comparison, rating, facts, proposed };

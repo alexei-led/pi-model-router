@@ -31,6 +31,8 @@ export interface HorizonPrice {
   /** Premium over reading those same tokens. Already included, never add again. */
   writePremiumUsd: number | undefined;
   laterWritePremiumUsd: number | undefined;
+  /** Unknown cache only: preserve the lower unit price for exact break-even. */
+  lowerRequestUsd?: number | undefined;
   lowerUsd: number;
   upperUsd: number;
 }
@@ -82,10 +84,15 @@ export const priceHorizon = (
   const firstUsd = unknown ? upper : price(readTokens);
   const laterUsd = unknown ? upper : price(Math.floor(prefix * laterRate));
   if (firstUsd === undefined || laterUsd === undefined) return undefined;
-  const upperUsd = firstUsd + (horizonRequests - 1) * laterUsd;
-  const lowerUsd = unknown
-    ? Math.min(coldUsd, warm) * horizonRequests
-    : upperUsd;
+  // Use identical arithmetic for both bounds so a tie cannot become a saving.
+  const total = (first: number, later: number) =>
+    first + (horizonRequests - 1) * later;
+  const upperUsd = total(firstUsd, laterUsd);
+  const lowerRequestUsd = unknown ? Math.min(coldUsd, warm) : undefined;
+  const lowerUsd =
+    lowerRequestUsd === undefined
+      ? upperUsd
+      : total(lowerRequestUsd, lowerRequestUsd);
   if (!isCost(upperUsd) || !isCost(lowerUsd)) return undefined;
   const premium = (usd: number) =>
     unknown ? undefined : mode === 'explicit' ? Math.max(0, usd - warm) : 0;
@@ -97,6 +104,7 @@ export const priceHorizon = (
     coldUsd,
     firstUsd,
     laterUsd,
+    lowerRequestUsd,
     lowerUsd,
     upperUsd,
     writePremiumUsd: premium(firstUsd),
@@ -175,9 +183,11 @@ export const priceSwitch = (
     reference,
   );
   if (!stay || !move) return undefined;
-  const firstDeltaUsd = move.firstUsd - stay.firstUsd;
-  const laterDeltaUsd = move.laterUsd - stay.laterUsd;
-  const horizonDeltaUsd = move.upperUsd - stay.upperUsd;
+  // Ranking uses upper costs. Payback must beat even the cheaper stay
+  // scenario, which repeats the same request when cache behavior is unknown.
+  const firstDeltaUsd = move.firstUsd - (stay.lowerRequestUsd ?? stay.firstUsd);
+  const laterDeltaUsd = move.laterUsd - (stay.lowerRequestUsd ?? stay.laterUsd);
+  const horizonDeltaUsd = move.upperUsd - stay.lowerUsd;
   const returnPenaltyUsd =
     shared || returnRule === 'off'
       ? undefined

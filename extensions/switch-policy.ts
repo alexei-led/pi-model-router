@@ -178,7 +178,7 @@ export const evaluateSwitch = (
     );
   const costs = economics
     ? estimate && {
-        stayUsd: estimate.stay.upperUsd,
+        stayUsd: estimate.stay.lowerUsd,
         switchUsd: estimate.appliedSwitchUsd,
         rebuildUsd: Math.max(
           0,

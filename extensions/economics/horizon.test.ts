@@ -212,6 +212,51 @@ describe('priceSwitch', () => {
     ).toBeUndefined();
   });
 
+  it('compares an unknown incumbent at full reuse against target upper costs for payback', () => {
+    const unknown = { ...sol, cache: undefined };
+    const cold = required(priceSwitch(unknown, terra, workload));
+    expect(cold.stay.lowerUsd).toBeCloseTo(0.15, 10);
+    expect(cold.stay.upperUsd).toBeCloseTo(1.35, 10);
+    expect(cold.firstDeltaUsd).toBeCloseTo(0.105, 10);
+    expect(cold.laterDeltaUsd).toBeCloseTo(-0.015, 10);
+    expect(cold.horizonDeltaUsd).toBeCloseTo(0.045, 10);
+    expect(cold.paybackRequests).toBe(7);
+    const both = required(
+      priceSwitch(unknown, { ...terra, cache: undefined }, workload),
+    );
+    expect(both.horizonDeltaUsd).toBeCloseTo(0.525, 10);
+    expect(both.paybackRequests).toBeUndefined();
+    const missing = model('missing', {
+      cost: { ...sol.model.cost, cacheRead: 0 },
+    });
+    expect(
+      priceSwitch({ ...unknown, model: missing }, terra, workload),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    [11, 0.1],
+    [6, 0.02],
+  ])(
+    'keeps identical per-request bounds at break-even over %i requests',
+    (horizonRequests, cacheRead) => {
+      const cost = { ...sol.model.cost, cacheRead };
+      const current = {
+        ...sol,
+        model: model('stay', { cost }),
+        cache: undefined,
+      };
+      const target = { ...sol, model: model('move', { cost }) };
+      const result = required(
+        priceSwitch(current, target, { ...workload, horizonRequests }),
+      );
+      expect(result.firstDeltaUsd).toBe(0);
+      expect(result.laterDeltaUsd).toBe(0);
+      expect(result.horizonDeltaUsd).toBe(0);
+      expect(result.paybackRequests).toBe(0);
+    },
+  );
+
   it('uses relative output only for comparable scales, including effort-only moves', () => {
     const current: PriceCandidate = {
       ...sol,
