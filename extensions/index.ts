@@ -740,6 +740,7 @@ const routerExtension = (pi: ExtensionAPI) => {
     restoreBranchObservations(ctx, !ownerSessionId);
     routerUI.reset();
     actions.registerRouterProvider();
+    actions.updateStatus(ctx);
   });
   pi.on('session_shutdown', (_event, ctx) => {
     if (!ownsContext(ctx)) return;

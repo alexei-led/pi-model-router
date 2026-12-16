@@ -1068,6 +1068,29 @@ describe('index.ts (orchestrator)', () => {
     ).toBe(false);
   });
 
+  it('refreshes the strip on tree navigation without waiting for another generation', async () => {
+    const s = await replayFixture();
+    await s.send();
+    const data = mockPi.appendEntry.mock.calls.at(-1)?.[1];
+    await s.run('effort up');
+    const status = vi.spyOn(ui, 'updateRouterUIStrip');
+    try {
+      s.ctx.sessionManager.getBranch = () => [
+        { type: 'custom', customType: 'router-state', data },
+      ];
+      await s.emit('session_tree');
+      const restored = status.mock.calls.at(-1)?.[1];
+      expect(restored?.actual).toMatchObject({ model: 'gpt-4o-mini' });
+      expect(restored?.runtime?.queuedEffort).toBeUndefined();
+      s.ctx.sessionManager.getBranch = () => [];
+      await s.emit('session_tree');
+      expect(status.mock.calls.at(-1)?.[1].actual).toBeUndefined();
+      expect(s.generate).toHaveBeenCalledTimes(1);
+    } finally {
+      status.mockRestore();
+    }
+  });
+
   it('restores only compact branch-local history on native tree changes and never restores replay on resume or fork', async () => {
     const s = await replayFixture();
     await s.run('log on');
