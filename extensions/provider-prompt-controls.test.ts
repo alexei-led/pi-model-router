@@ -330,6 +330,191 @@ const result = (id: string): Extract<Message, { role: 'toolResult' }> => ({
   timestamp: Date.now(),
 });
 
+const nativeFixture = () => {
+  const s = configured();
+  const manager = SessionManager.inMemory();
+  s.state.lastExtensionContext = {
+    ...required(s.state.lastExtensionContext),
+    sessionManager: manager,
+  };
+  const messages: Message[] = [];
+  const append = (entry: Message) => {
+    manager.appendMessage(entry);
+    messages.push(entry);
+  };
+  const custom = (type: string, content: string, timestamp?: number) => {
+    manager.appendCustomMessageEntry(type, content, false);
+    messages.push({
+      role: 'user',
+      content,
+      timestamp:
+        timestamp ?? Date.parse(required(manager.getBranch().at(-1)).timestamp),
+    });
+  };
+  const dispatch = async (signal?: AbortSignal) =>
+    (await consume(s.stream({ messages }, signal))).result.stopReason;
+  return { ...s, manager, messages, append, custom, dispatch };
+};
+
+it('matches the latest native steering prompt before multiple custom messages despite timestamp drift and duplicate content', async () => {
+  const s = nativeFixture();
+  s.append({ role: 'user', content: 'maxthink old', timestamp: 10 });
+  s.append(tool('one'));
+  s.append(result('one'));
+  const steer = {
+    role: 'user' as const,
+    content: 'lessthink steer',
+    timestamp: 20,
+  };
+  s.append(steer);
+  s.custom('pending-next-turn', steer.content, steer.timestamp);
+  s.custom('subagent-notify', 'nothink custom');
+  expect(await s.dispatch()).toBe('stop');
+  expect(s.state.lastDecision).toMatchObject({
+    thinking: 'low',
+    promptControl: { keyword: 'lessthink' },
+  });
+  const take = vi.fn(() => 'up' as const);
+  s.state.takeQueuedEffort = take;
+  expect(await s.dispatch()).toBe('stop');
+  expect(s.state.lastDecision?.promptControl).toBeUndefined();
+  s.custom('subagent-notify', 'morethink notification');
+  expect(await s.dispatch()).toBe('stop');
+  expect(s.state.lastDecision?.promptControl).toBeUndefined();
+  s.custom('extension-context', 'maxthink custom');
+  expect(await s.dispatch()).toBe('stop');
+  expect(s.state.lastDecision?.promptControl).toBeUndefined();
+  expect(take).not.toHaveBeenCalled();
+  s.append(steer);
+  expect(await s.dispatch()).toBe('stop');
+  expect(take).toHaveBeenCalledOnce();
+  expect(s.state.lastDecision?.promptControl).toMatchObject({
+    source: 'keyword-over-queue',
+    keyword: 'lessthink',
+  });
+});
+
+it.each([
+  'custom only',
+  'missing user',
+  'different prompt',
+  'different timestamp',
+  'invalid native timestamp',
+  'different custom',
+  'tool result',
+  'assistant',
+])(
+  'never authorizes controls from a mismatched or stale branch suffix: %s',
+  async (scenario) => {
+    const s = nativeFixture();
+    const take = vi.fn(() => 'up' as const);
+    s.state.takeQueuedEffort = take;
+    const prompt = {
+      role: 'user' as const,
+      content: 'maxthink old',
+      timestamp: scenario === 'invalid native timestamp' ? 0 : 1,
+    };
+    if (scenario !== 'custom only') s.append(prompt);
+    if (scenario === 'missing user') s.messages.pop();
+    if (scenario === 'different prompt')
+      s.messages[0] = { ...prompt, content: 'nothink steer' };
+    if (scenario === 'different timestamp')
+      s.messages[0] = { ...prompt, timestamp: 2 };
+    if (scenario === 'assistant' || scenario === 'tool result')
+      s.append(tool('one'));
+    if (scenario === 'tool result') s.append(result('invalid'));
+    s.custom('unrecognized', prompt.content, 1);
+    if (scenario === 'different custom')
+      s.messages[1] = { ...prompt, content: 'nothink steer' };
+    expect(await s.dispatch()).toBe('stop');
+    expect(s.state.lastDecision?.promptControl).toBeUndefined();
+    expect(take).not.toHaveBeenCalled();
+  },
+);
+
+it('reuses a displaced effort step only through a validated tool continuation', async () => {
+  const s = nativeFixture();
+  const take = vi.fn(() => 'up' as const);
+  s.state.takeQueuedEffort = take;
+  s.append({ role: 'user', content: 'work', timestamp: 1 });
+  s.custom('extension-context', 'lessthink injected');
+  const assistant = tool('call');
+  s.delegate.mockReturnValueOnce(
+    events({ type: 'done', reason: 'toolUse', message: assistant }),
+  );
+  expect(await s.dispatch()).toBe('toolUse');
+  s.append(assistant);
+  s.append(result('call'));
+  s.custom('subagent-notify', 'maxthink injected');
+  expect(await s.dispatch()).toBe('stop');
+  expect(s.state.lastDecision).toMatchObject({
+    thinking: 'high',
+    reuse: 'continuation',
+    promptControl: { source: 'queue' },
+  });
+  expect(take).toHaveBeenCalledOnce();
+});
+
+it.each(['abort', 'sibling', 'steering', 'profile replacement'])(
+  'does not claim a displaced prompt when %s interrupts advice',
+  async (change) => {
+    const s = nativeFixture();
+    enableAdvisors(s, 'medium');
+    const take = vi.fn(() => 'down' as const);
+    s.state.takeQueuedEffort = take;
+    const user = {
+      role: 'user' as const,
+      content: 'maxthink task',
+      timestamp: 1,
+    };
+    s.append(user);
+    s.custom('extension-context', 'nothink injected');
+    const controller = new AbortController();
+    vi.mocked(s.registry.classify).mockImplementationOnce(
+      async (target, context) => {
+        if (change === 'abort') controller.abort();
+        if (change === 'sibling') s.manager.resetLeaf();
+        if (change === 'steering') {
+          s.manager.appendMessage(user);
+          s.manager.appendCustomMessageEntry(
+            'extension-context',
+            'nothink injected',
+            true,
+          );
+        }
+        if (change === 'profile replacement')
+          s.state.currentConfig.profiles.balanced = structuredClone(
+            required(s.state.currentConfig.profiles.balanced),
+          );
+        return classifierResponse(target, context, 'medium');
+      },
+    );
+    const reason = await s.dispatch(controller.signal);
+    expect(take).not.toHaveBeenCalled();
+    expect(s.state.lastDecision?.promptControl).toBeUndefined();
+    if (change === 'steering') expect(reason).toBe('stop');
+    else {
+      expect(reason).toBe('aborted');
+      expect(s.delegate).not.toHaveBeenCalled();
+    }
+    if (change === 'abort') {
+      expect(await s.dispatch()).toBe('stop');
+      expect(take).toHaveBeenCalledOnce();
+      expect(s.state.lastDecision?.promptControl?.keyword).toBe('maxthink');
+    }
+  },
+);
+
+it('keeps a legitimate SDK prompt without native records, but never scans behind its tail', async () => {
+  const s = nativeFixture();
+  s.messages.push({ role: 'user', content: 'maxthink work', timestamp: 1 });
+  expect(await s.dispatch()).toBe('stop');
+  expect(s.state.lastDecision?.tier).toBe('high');
+  s.messages.push({ role: 'user', content: 'steer', timestamp: 2 });
+  expect(await s.dispatch()).toBe('stop');
+  expect(s.state.lastDecision?.promptControl).toBeUndefined();
+});
+
 it('never spends pending effort on a tool review or the review consumer', async () => {
   const s = configured();
   enableAdvisors(s, 'medium');

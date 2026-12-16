@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import {
+  type Context,
   createAssistantMessageEventStream,
   normalizeContext,
 } from '@earendil-works/pi-ai';
@@ -475,6 +476,37 @@ describe('index.ts (orchestrator)', () => {
     );
     const run = (args: string) =>
       command.handler(args, ctx as unknown as ExtensionCommandContext);
+    const append = (content: string, customType?: string) => {
+      const entries = ctx.sessionManager.getBranch();
+      const timestamp = entries.length + 1;
+      const message = { role: 'user' as const, content, timestamp };
+      const id = `entry-${timestamp}`;
+      const entry = customType
+        ? {
+            type: 'custom_message',
+            id,
+            customType,
+            content,
+            timestamp: new Date(timestamp).toISOString(),
+          }
+        : { type: 'message', id, message };
+      ctx.sessionManager.getBranch = () => [...entries, entry];
+      return message;
+    };
+    const dispatch = async (
+      messages: Context['messages'],
+      signal?: AbortSignal,
+    ) => {
+      const provider = required(mockPi.registerProvider.mock.calls.at(-1)?.[1]);
+      const stream = required(
+        provider.streamSimple?.(
+          model('balanced', { provider: 'router' }),
+          normalizeContext({ messages }),
+          { sessionId: 'PRIVATE-transport', ...(signal ? { signal } : {}) },
+        ),
+      );
+      return await stream.result();
+    };
     const send = async (
       content = 'PRIVATE-prompt',
       signal?: AbortSignal,
@@ -485,23 +517,10 @@ describe('index.ts (orchestrator)', () => {
         native.branch.push(id);
         prompts.set(id, content);
       }
-      const provider = required(mockPi.registerProvider.mock.calls.at(-1)?.[1]);
-      const stream = required(
-        provider.streamSimple?.(
-          model('balanced', { provider: 'router' }),
-          normalizeContext({
-            messages: [
-              {
-                role: 'user',
-                content,
-                timestamp: native.branch.length,
-              },
-            ],
-          }),
-          { sessionId: 'PRIVATE-transport', ...(signal ? { signal } : {}) },
-        ),
+      return dispatch(
+        [{ role: 'user', content, timestamp: native.branch.length }],
+        signal,
       );
-      return await stream.result();
     };
     const path = join(tempDirectory(), 'replay.json');
     return {
@@ -510,6 +529,8 @@ describe('index.ts (orchestrator)', () => {
       generate,
       native,
       send,
+      append,
+      dispatch,
       emit,
       run,
       path,
@@ -809,6 +830,77 @@ describe('index.ts (orchestrator)', () => {
     await s.run('effort cancel');
     await s.send('cancelled');
     expect(s.generate.mock.calls.at(-1)?.[2]?.reasoning).toBe('medium');
+  });
+
+  it.each([
+    ['subagent-notify', 'work', 'high', 'queue'],
+    ['extension-context', 'work', 'high', 'queue'],
+    ['subagent-notify', 'lessthink work', 'low', 'keyword-over-queue'],
+    ['extension-context', 'lessthink work', 'low', 'keyword-over-queue'],
+  ])(
+    'consumes effort on %s appended after %s, not on the custom text or next prompt',
+    async (customType, content, level, source) => {
+      const s = await replayFixture();
+      await s.run('effort up');
+      const messages = [
+        s.append(content),
+        s.append('nothink injected', customType),
+      ];
+      expect((await s.dispatch(messages)).stopReason).toBe('stop');
+      expect(s.generate.mock.calls.at(-1)?.[2]?.reasoning).toBe(level);
+      expect(s.state.lastDecision?.promptControl).toMatchObject({
+        source,
+        outcome: 'applied',
+      });
+      expect(s.state.queuedEffort).toBeUndefined();
+      if (source === 'keyword-over-queue')
+        expect(s.ctx.ui.notify).toHaveBeenCalledWith(
+          expect.stringContaining('explicit lessthink'),
+          'warning',
+        );
+      expect(s.generate.mock.calls.at(-1)?.[1].messages).toEqual(
+        normalizeContext({ messages }).messages,
+      );
+      await s.dispatch([...messages, s.append('next task')]);
+      expect(s.generate.mock.calls.at(-1)?.[2]?.reasoning).toBe('medium');
+      expect(s.state.lastDecision?.promptControl).toBeUndefined();
+    },
+  );
+
+  it('does not reread a pre-queue keyword when a notification wakes a fresh provider', async () => {
+    const s = await replayFixture();
+    const old = s.append('maxthink old');
+    await s.run('effort up');
+    const notice = s.append('lessthink notice', 'subagent-notify');
+    expect((await s.dispatch([old, notice])).stopReason).toBe('stop');
+    expect(s.state.lastDecision?.promptControl).toBeUndefined();
+    expect(s.state.queuedEffort).toBe('up');
+    await s.dispatch([old, notice, s.append('fresh')]);
+    expect(s.state.lastDecision?.promptControl).toMatchObject({
+      source: 'queue',
+      outcome: 'applied',
+    });
+    expect(s.state.queuedEffort).toBeUndefined();
+  });
+
+  it('keeps a fresh displaced keyword when its pending step is cancelled during advice', async () => {
+    stateMocks.advisors = {
+      advisor: { enabled: true, model: 'typesafe/jev-latest' },
+    };
+    const s = await replayFixture();
+    s.ctx.modelRegistry.classify = async (target, context) => {
+      await s.run('effort cancel');
+      return classifierResponse(target, context, 'medium');
+    };
+    await s.run('effort up');
+    const fresh = s.append('lessthink task');
+    const custom = s.append('nothink custom', 'extra');
+    expect((await s.dispatch([fresh, custom])).stopReason).toBe('stop');
+    expect(s.state.queuedEffort).toBeUndefined();
+    expect(s.state.lastDecision?.promptControl).toEqual({
+      keyword: 'lessthink',
+      outcome: 'applied',
+    });
   });
 
   it('does not claim a queued effort on an unannounced sibling branch or from a foreign session', async () => {

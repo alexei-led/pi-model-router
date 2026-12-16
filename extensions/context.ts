@@ -1,4 +1,9 @@
-import type { AssistantMessage, Context, Message } from '@earendil-works/pi-ai';
+import type {
+  AssistantMessage,
+  Context,
+  Message,
+  UserMessage,
+} from '@earendil-works/pi-ai';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { DEFAULT_CLASSIFIER_CONTEXT } from './constants';
 import { isObjectRecord } from './domain';
@@ -46,12 +51,51 @@ const textOnly = (message: Message, boundary: { open: boolean }): string =>
 
 export const userMessageKey = (
   timestamp: number,
-  content: Extract<Message, { role: 'user' }>['content'],
+  content: UserMessage['content'],
 ): string =>
   JSON.stringify([
     timestamp,
     typeof content === 'string' ? [{ type: 'text', text: content }] : content,
   ]);
+
+/** Match the native suffix in order, never search history for a displaced prompt.
+ * Pi persists custom entries with a new timestamp, but preserves the user's. */
+export const promptControlUser = (
+  context: Context,
+  branch: readonly SessionEntry[],
+  notificationIndices: readonly number[] = [],
+): { user: UserMessage; entryId?: string } | undefined => {
+  let index = context.messages.length - 1;
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i];
+    if (entry?.type !== 'message' && entry?.type !== 'custom_message') continue;
+    const user = context.messages[index];
+    if (user?.role !== 'user') return;
+    if (entry.type === 'custom_message') {
+      if (userMessageKey(0, user.content) !== userMessageKey(0, entry.content))
+        return;
+      index--;
+      continue;
+    }
+    if (!entry.message) break;
+    if (
+      entry.message.role !== 'user' ||
+      !(user.timestamp > 0) ||
+      notificationIndices.includes(index) ||
+      userMessageKey(user.timestamp, user.content) !==
+        userMessageKey(entry.message.timestamp, entry.message.content)
+    )
+      return;
+    return { user, entryId: entry.id };
+  }
+  // SDKs without native message records can authorize only the raw tail.
+  const tail = context.messages.at(-1);
+  return index === context.messages.length - 1 &&
+    tail?.role === 'user' &&
+    !notificationIndices.includes(index)
+    ? { user: tail }
+    : undefined;
+};
 
 const isNotification = (
   entry: Extract<SessionEntry, { type: 'custom_message' }>,

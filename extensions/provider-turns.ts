@@ -108,6 +108,7 @@ export interface ProviderTurnCache {
     config: RouterConfig,
     plans: readonly RoutePlan[],
   ) => { decision: RoutingDecision; plan: RoutePlan } | undefined;
+  claimControlUser: (owner: string, entryId: string) => boolean;
   requestCount: (turn: string) => number;
   takeReview: (
     turn: string,
@@ -226,6 +227,7 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
   const learning = createProviderLearning();
   let classifierOwner: string | undefined;
   const turnRequests = new Map<string, number>();
+  const controlUsers = new Map<string, boolean>();
   const reviews = new Map<string, BackgroundReview>();
   let escalation: EscalationState = {};
   let goalEpoch = 0;
@@ -340,6 +342,13 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
         },
         plan: record.plan,
       };
+    },
+    // A trailing custom message can change the turn digest without a new user.
+    claimControlUser: (owner, entryId) => {
+      const key = JSON.stringify([owner, entryId]);
+      if (controlUsers.has(key)) return false;
+      rememberBounded(controlUsers, key, true);
+      return true;
     },
     requestCount: (turn) => {
       const count = (turnRequests.get(turn) ?? 0) + 1;
@@ -468,6 +477,7 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
       continuations.clear();
       advisedTurns.clear();
       turnRequests.clear();
+      controlUsers.clear();
       escalation = {};
       goal = undefined;
       goalEpoch += 1;

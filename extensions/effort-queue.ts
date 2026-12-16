@@ -4,6 +4,8 @@ import { userMessageKey } from './context';
 import { opaqueId } from './provider-learning';
 import type { EffortDirection } from './types';
 
+export type EffortClaim = EffortDirection | 'pre-queue' | undefined;
+
 type Session = Pick<
   ExtensionContext['sessionManager'],
   'getBranch' | 'getSessionId'
@@ -45,7 +47,7 @@ export const createEffortQueue = () => {
       user: UserMessage,
       profile: string,
       session: Session,
-    ): EffortDirection | undefined => {
+    ): EffortClaim => {
       if (!pending) return;
       const entries = session.getBranch();
       const ids = entries.map((entry) => entry.id);
@@ -58,12 +60,8 @@ export const createEffortQueue = () => {
         clear();
         return;
       }
-      const latest = entries
-        .slice(pending.length)
-        .findLast(
-          (entry) =>
-            entry.type === 'message' || entry.type === 'custom_message',
-        );
+      const index = entries.findLastIndex((entry) => entry.type === 'message');
+      const latest = entries[index];
       if (
         latest?.type !== 'message' ||
         latest.message?.role !== 'user' ||
@@ -71,6 +69,7 @@ export const createEffortQueue = () => {
           userMessageKey(user.timestamp, user.content)
       )
         return;
+      if (index < pending.length) return 'pre-queue';
       const { direction } = pending;
       clear();
       return direction;

@@ -20,9 +20,11 @@ import {
   currentGoalExcerpt,
   extractTextFromContent,
   hasImageAttachment,
+  promptControlUser,
   responseModelDiffers,
 } from './context';
 import { isRouterTier, parseCanonicalModelRef } from './domain';
+import type { EffortClaim } from './effort-queue';
 import { type EscalationState, updateEscalation } from './escalation';
 import { effectivePolicy } from './modes';
 import type { ClassifierCircuitScope } from './privacy/classifier-circuit';
@@ -56,10 +58,8 @@ import { evaluateSwitch } from './switch-policy';
 import type {
   ClassifierRequest,
   ClassifierResult,
-  EffortDirection,
   GenerationDiagnostics,
   PromptControl,
-  PromptKeyword,
   ResolvedMode,
   RoutePair,
   RoutePlan,
@@ -110,7 +110,8 @@ interface RequestRouteInput {
   cacheRetention?: CacheRetention | undefined;
   getCurrentEngine?: () => RoutingEngine;
   engineRevision?: number | undefined;
-  takeQueuedEffort?: (user: UserMessage) => EffortDirection | undefined;
+  getControlUser?: () => ReturnType<typeof promptControlUser>;
+  takeQueuedEffort?: (user: UserMessage) => EffortClaim;
   profileName: string;
   profile: RouterProfile;
   config: RouterConfig;
@@ -596,21 +597,33 @@ const applyUserControl = (
   input: RequestRouteInput,
   selected: SelectedRoute,
   matrix: RouteMatrix,
-  explicit: PromptKeyword | undefined,
   budget: boolean,
   imageAttached: boolean,
   recovery: boolean,
 ): SelectedRoute => {
-  const user = input.context.messages.at(-1);
-  const direction =
-    input.takeQueuedEffort &&
-    input.identity.turn &&
-    user?.role === 'user' &&
-    !input.notificationIndices?.includes(input.context.messages.length - 1) &&
-    input.isNativeRequestCurrent?.() !== false &&
-    input.getCurrentConfig() === input.config
-      ? input.takeQueuedEffort(user)
-      : undefined;
+  const { turn, owner, branch } = input.identity;
+  if (
+    !turn ||
+    input.context.messages.at(-1)?.role !== 'user' ||
+    input.isNativeRequestCurrent?.() === false ||
+    input.getCurrentConfig() !== input.config ||
+    input.config.profiles[input.profileName] !== input.profile
+  )
+    return selected;
+  const control = input.getControlUser
+    ? input.getControlUser()
+    : promptControlUser(input.context, [], input.notificationIndices);
+  if (!control) return selected;
+  const { user, entryId } = control;
+  if (
+    entryId &&
+    (!branch.includes(entryId) ||
+      (owner && !input.cache.claimControlUser(owner, entryId)))
+  )
+    return selected;
+  const direction = input.takeQueuedEffort?.(user);
+  if (direction === 'pre-queue') return selected;
+  const explicit = promptKeyword(extractTextFromContent(user.content));
   if (!explicit && !direction) return selected;
   const keyword = explicit ?? (direction === 'up' ? 'morethink' : 'lessthink');
   const promptControl = (outcome: PromptControl['outcome']): PromptControl => ({
@@ -1337,13 +1350,6 @@ export const prepareRouterRequest = async (
     input.accumulatedCost >= input.config.maxSessionBudget;
   const tail = routingContext(input).messages.at(-1);
   const toolContinuation = tail?.role === 'toolResult';
-  // Never search history for a control. A tool result or idle notification does not open a turn.
-  const keyword =
-    input.identity.turn &&
-    tail?.role === 'user' &&
-    tail === input.context.messages.at(-1)
-      ? promptKeyword(extractTextFromContent(tail.content))
-      : undefined;
   const latest = routingContext(input).messages.findLast(
     (entry) => entry.role === 'assistant',
   );
@@ -1509,7 +1515,6 @@ export const prepareRouterRequest = async (
     input,
     selected,
     currentMatrix,
-    keyword,
     budget,
     imageAttached,
     recovering || heldFloor,
