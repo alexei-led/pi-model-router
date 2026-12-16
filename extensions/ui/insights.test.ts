@@ -416,3 +416,33 @@ it('distinguishes a held target from both the selected cell and a fallback, incl
     'payback unknown',
   );
 });
+
+it('labels a fallback stay with its actual cell and cost without presenting it as a competitor', () => {
+  const engine = engineSnapshot();
+  engine.input.advice = { tier: 'medium', activity: 'docs', sequence: 3 };
+  engine.input.incumbentId = 'stay';
+  engine.input.fallbackIncumbent = {
+    id: 'stay',
+    primaryId: 'PRIVATE-stay',
+    tier: 'medium',
+    cell: 'docs',
+    billing: 'credits',
+    horizonUpperUsd: 0.45,
+  };
+  engine.result.servedId = 'stay';
+  engine.routes = [
+    ...engine.routes,
+    {
+      id: 'stay',
+      pair: { tier: 'medium', model: 'test/backup', thinking: 'low' },
+    },
+  ];
+  const view = runtimeView(stateFor([{ ...decision('backup', 'a'), engine }]));
+  const row = diagnosticLines('candidates', view, []).find((line) =>
+    line.includes('test/backup'),
+  );
+  expect(row).toContain('medium/docs · test/backup · low · credits · $0.4500');
+  expect(row).toContain('fallback · stay only');
+  expect(row).not.toContain('outside Auto activity');
+  expect(row).not.toContain('PRIVATE');
+});

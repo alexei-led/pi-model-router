@@ -1,5 +1,6 @@
 import type { SwitchEstimate } from '../economics/horizon';
 import { activityPool, autoRestriction } from '../engine/candidates';
+import { engineRoutes } from '../engine/selection';
 import {
   type CapabilityRating,
   capabilityCoverage,
@@ -196,8 +197,9 @@ export const diagnosticLines = (
   const ordered = routes.toSorted(
     (a, b) => Number(highlighted.has(b.id)) - Number(highlighted.has(a.id)),
   );
+  const references = engineRoutes(input);
   const restrictions = new Map(
-    input.candidates.map((candidate) => [
+    references.map((candidate) => [
       candidate,
       autoRestriction(
         candidate,
@@ -208,7 +210,7 @@ export const diagnosticLines = (
     ]),
   );
   const pool = activityPool(
-    input.candidates.filter((c) => !restrictions.get(c)),
+    references.filter((c) => !restrictions.get(c)),
     input.advice?.activity,
   );
   for (const {
@@ -219,7 +221,7 @@ export const diagnosticLines = (
     price,
     comparison,
   } of ordered) {
-    const candidate = input.candidates.find((entry) => entry.id === id);
+    const candidate = references.find((entry) => entry.id === id);
     const label = `${tierMeter(pair.tier)} ${pair.tier}/${candidate?.cell ?? 'generic'} · ${pair.model} · ${pair.thinking}`;
     if (topic === 'evidence') lines.push(`${label} · ${ratingLine(rating)}`);
     else if (topic === 'cache')
@@ -236,6 +238,7 @@ export const diagnosticLines = (
           usdFine(candidate?.horizonUpperUsd),
           id === input.tableId && 'table',
           id === input.incumbentId && 'incumbent',
+          id === input.fallbackIncumbent?.id && 'fallback · stay only',
           id === result.proposedId && 'proposed',
           id === result.servedId && 'selected',
           id === result.shadow?.proposedId && 'shadow proposed',

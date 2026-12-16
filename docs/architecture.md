@@ -150,7 +150,9 @@ candidate ID bypasses current validation.
 
 `provider-engine.ts` gives the pure selector a Table choice, the original
 accepted demand, any valid continuing incumbent, and numeric or categorical
-facts for at most 32 cells. The selector returns opaque IDs, not models or
+facts for at most 32 competing cells. Engineering preferences resolve per
+destination tier. A validated fallback can have one extra reference for
+retaining an incumbent or a Table stay, never for ranking. The selector returns opaque IDs, not models or
 new plans. The adapter binds a selection back to a validated plan. A missing
 permitted selection fails closed. [Ranking](user-guide.md#how-auto-ranks-routes)
 uses exact effective effort and accepted activity; [movement](routing-modes.md#when-a-proposed-move-waits)
