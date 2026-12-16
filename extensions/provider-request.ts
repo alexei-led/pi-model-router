@@ -51,6 +51,7 @@ import {
   planBehaviorKey,
   planForActivity,
   type RouteMatrix,
+  retainPlanAttempts,
   selectBaselinePlan,
   stepPlanEffort,
 } from './routing';
@@ -294,9 +295,10 @@ const continuationPlan = (
   const remaining = previous.attempts.filter(
     (pair) => !input.holds?.lookup(input.config, pair.model),
   );
-  const keyword = record.decision.promptControl?.keyword;
+  const control = record.decision.promptControl;
+  const keyword = control?.keyword;
   const current =
-    previous.sourcePlanId &&
+    control?.outcome === 'applied' &&
     (keyword === 'morethink' || keyword === 'lessthink')
       ? stepPlanEffort(
           source,
@@ -305,19 +307,13 @@ const continuationPlan = (
           keyword === 'morethink' ? 'up' : 'down',
         )
       : source;
-  if (remaining.length === previous.attempts.length) {
-    if (current.attempts.length <= remaining.length) return;
-    // A released hold can widen the matrix, not the running turn's retry list.
-    const authorized = new Set(remaining.map((pair) => pair.model));
-    const retained = current.attempts.filter((pair) =>
-      authorized.has(pair.model),
-    );
-    return JSON.stringify(retained) === JSON.stringify(remaining)
-      ? previous
-      : undefined;
-  }
-  return JSON.stringify(remaining) === JSON.stringify(current.attempts)
-    ? current
+  // A released hold can widen the matrix, not the running turn's retry list.
+  const retained = retainPlanAttempts(
+    current,
+    new Set(remaining.map((pair) => pair.model)),
+  );
+  return JSON.stringify(remaining) === JSON.stringify(retained?.attempts)
+    ? retained
     : undefined;
 };
 

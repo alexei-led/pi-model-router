@@ -813,6 +813,33 @@ export const selectBaselinePlan = (
   return { ...selection, plan };
 };
 
+const withPlanAttempts = (
+  plan: RoutePlan,
+  attempts: RoutePlan['attempts'],
+): RoutePlan => {
+  const sourcePlanId = plan.sourcePlanId ?? plan.id;
+  return Object.freeze({
+    ...plan,
+    id: JSON.stringify([sourcePlanId, attempts]),
+    sourcePlanId,
+    attempts: Object.freeze(attempts),
+  });
+};
+
+/** Preserve matrix order and provenance, even for an effort-adjusted subset. */
+export const retainPlanAttempts = (
+  plan: RoutePlan,
+  authorized: ReadonlySet<string>,
+): RoutePlan | undefined => {
+  const [first, ...rest] = plan.attempts.filter((pair) =>
+    authorized.has(pair.model),
+  );
+  if (!first) return;
+  return rest.length + 1 === plan.attempts.length
+    ? plan
+    : withPlanAttempts(plan, [first, ...rest]);
+};
+
 /** Each physical target steps from its own effective mode effort, without remapping or widening the chain. */
 export const stepPlanEffort = (
   plan: RoutePlan,
@@ -834,18 +861,10 @@ export const stepPlanEffort = (
     return thinking ? Object.freeze({ ...pair, thinking }) : pair;
   };
   const [first, ...fallbacks] = plan.attempts;
-  const attempts = Object.freeze([
-    step(first),
-    ...fallbacks.map(step),
-  ] as const);
-  if (attempts.every((pair, index) => pair === plan.attempts[index]))
-    return plan;
-  return Object.freeze({
-    ...plan,
-    id: JSON.stringify([plan.id, attempts]),
-    sourcePlanId: plan.id,
-    attempts,
-  });
+  const attempts = [step(first), ...fallbacks.map(step)] as const;
+  return attempts.every((pair, index) => pair === plan.attempts[index])
+    ? plan
+    : withPlanAttempts(plan, attempts);
 };
 
 export const currentPlanPairs = (

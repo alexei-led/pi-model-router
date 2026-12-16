@@ -120,6 +120,111 @@ describe('continuation after a provider hold expires', () => {
     },
   );
 
+  it.each([
+    ['maxthink', 'medium'],
+    ['morethink', 'high'],
+    ['lessthink', 'low'],
+    ['queue', 'low'],
+    ['unkeyed', 'medium'],
+    ['override', 'medium'],
+  ])(
+    'keeps only the surviving %s attempt when one hold replaces another',
+    async (control, effort) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const s = fixture(
+        ['test/small', 'test/fallback'],
+        control === 'maxthink' ? 'medium' : 'high',
+      );
+      required(s.state.currentConfig.advisor).reviewEveryRequests = 0;
+      s.delegate.mockReturnValueOnce(busy());
+      await s.advance(userContext('maxthink first'));
+      vi.setSystemTime(Date.now() + 8_000);
+      if (control === 'queue') s.state.takeQueuedEffort = () => 'down';
+      if (control === 'override')
+        s.state.thinkingByProfile.balanced = { high: 'medium' };
+      const keyword = control === 'override' ? 'morethink' : control;
+      const context = userContext(`${keyword} next`, 2);
+      s.delegate.mockReturnValueOnce(busy());
+      const initial = await s.advance(context);
+      expect(initial).toMatchObject({
+        targetModelId: 'fallback',
+        thinking: effort,
+      });
+      expect(s.state.getActiveHolds?.()).toHaveLength(2);
+
+      // [small, fallback] becomes [deep, fallback], then all three return.
+      for (const dwell of [1, 2]) {
+        vi.setSystemTime(Date.now() + 8_000);
+        expect(s.state.getActiveHolds?.()).toHaveLength(2 - dwell);
+        const next = await s.advance(context);
+        expect(next).toMatchObject({
+          reuse: 'continuation',
+          tier: 'high',
+          targetModelId: 'fallback',
+          thinking: effort,
+          engine: { input: { continuing: true, dwellRequests: dwell } },
+        });
+        expect(next.promptControl).toEqual(initial.promptControl);
+      }
+      s.delegate.mockReturnValueOnce(failure());
+      expect((await consume(s.stream(context))).result.stopReason).toBe(
+        'error',
+      );
+      expect(
+        s.delegate.mock.calls
+          .slice(2)
+          .map(([target, , options]) => [target.id, options?.reasoning]),
+      ).toEqual([
+        ['small', effort],
+        ['fallback', effort],
+        ['fallback', effort],
+        ['fallback', effort],
+        ['fallback', effort],
+      ]);
+    },
+  );
+
+  it('retains the ordered stepped retries but not a released fallback through successive holds', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const s = fixture([
+      'test/small',
+      'test/fallback',
+      'test/next',
+      'test/last',
+    ]);
+    s.models.push(model('next'), model('last', { reasoning: false }));
+    s.delegate.mockReturnValueOnce(busy()).mockReturnValueOnce(busy());
+    await s.advance(userContext('first'));
+    vi.setSystemTime(Date.now() + 8_000);
+    const context = userContext('morethink next', 2);
+    s.delegate.mockReturnValueOnce(busy());
+    expect((await s.advance(context)).targetModelId).toBe('next');
+    vi.setSystemTime(Date.now() + 8_000);
+    s.delegate.mockReturnValueOnce(busy());
+    expect(await s.advance(context)).toMatchObject({
+      reuse: 'continuation',
+      targetModelId: 'last',
+      thinking: 'off',
+    });
+    vi.setSystemTime(Date.now() + 8_000);
+    expect((await s.advance(context)).reuse).toBe('continuation');
+    vi.setSystemTime(Date.now() + 8_000);
+    s.delegate.mockReturnValueOnce(failure());
+    expect((await consume(s.stream(context))).result.stopReason).toBe('error');
+    expect(
+      s.delegate.mock.calls
+        .slice(3)
+        .map(([target, , options]) => [target.id, options?.reasoning]),
+    ).toEqual([
+      ['fallback', 'high'],
+      ['next', 'high'],
+      ['next', 'high'],
+      ['last', undefined],
+      ['last', undefined],
+      ['last', undefined],
+    ]);
+  });
+
   it('does not add an expired fallback to the retry list of a turn that began on hold', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const s = fixture(['test/small', 'test/fallback']);
