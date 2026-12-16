@@ -78,6 +78,8 @@ export interface GoalScope {
 
 export interface ProviderTurnCache {
   readonly learning: ReturnType<typeof createProviderLearning>;
+  /** A superseding stream, but not a learning reset, retires the previous writer. */
+  beginStream: () => () => boolean;
   beginGoal: (
     turn: string | undefined,
     previousTurn: string | undefined,
@@ -230,6 +232,7 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
   const controlUsers = new Map<string, boolean>();
   const reviews = new Map<string, BackgroundReview>();
   let escalation: EscalationState = {};
+  let streamEpoch = 0;
   let goalEpoch = 0;
   let goal:
     | {
@@ -254,6 +257,10 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
   return {
     learning,
     classifierCircuit,
+    beginStream: () => {
+      const epoch = ++streamEpoch;
+      return () => epoch === streamEpoch;
+    },
     beginGoal: (turn, previousTurn, owner, branch, profile, config) => {
       if (classifierOwner !== owner) {
         classifierCircuit.reset();
@@ -480,6 +487,7 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
       controlUsers.clear();
       escalation = {};
       goal = undefined;
+      streamEpoch += 1;
       goalEpoch += 1;
     },
     escalation: () => escalation,

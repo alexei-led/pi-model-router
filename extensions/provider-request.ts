@@ -84,10 +84,13 @@ export interface RouterRequestIdentity {
   branch: string[];
 }
 
+export type RequestScope = 'policy' | 'completion';
+
 export interface PreparedRouterRequest {
   quotaHeld: boolean;
   admitAttempt: (pair: RoutePair, model: Model<Api>) => boolean;
   current: () => boolean;
+  canRecordCompletion: () => boolean;
   complete: (model: Model<Api>, message: AssistantMessage) => void;
   discard: () => void;
   notificationIndices?: readonly number[] | undefined;
@@ -116,7 +119,7 @@ interface RequestRouteInput {
   profile: RouterProfile;
   config: RouterConfig;
   getCurrentConfig: () => RouterConfig;
-  isNativeRequestCurrent?: () => boolean;
+  isNativeRequestCurrent?: (scope?: RequestScope) => boolean;
   context: Context;
   notificationIndices?: readonly number[] | undefined;
   registry: RoutingRegistry;
@@ -270,8 +273,7 @@ const recoveryScopeMatches = (
   );
 };
 
-/** A newly held primary may disappear after its explicit fallback succeeded. Only
- * rebase the unchanged surviving attempts, never pick up a new retry or effort. */
+/** Holds can remove or restore attempts. Never pick up a new retry or effort. */
 const continuationPlan = (
   input: RequestRouteInput,
   matrix: RouteMatrix,
@@ -292,7 +294,6 @@ const continuationPlan = (
   const remaining = previous.attempts.filter(
     (pair) => !input.holds?.lookup(input.config, pair.model),
   );
-  if (remaining.length === previous.attempts.length) return;
   const keyword = record.decision.promptControl?.keyword;
   const current =
     previous.sourcePlanId &&
@@ -304,6 +305,17 @@ const continuationPlan = (
           keyword === 'morethink' ? 'up' : 'down',
         )
       : source;
+  if (remaining.length === previous.attempts.length) {
+    if (current.attempts.length <= remaining.length) return;
+    // A released hold can widen the matrix, not the running turn's retry list.
+    const authorized = new Set(remaining.map((pair) => pair.model));
+    const retained = current.attempts.filter((pair) =>
+      authorized.has(pair.model),
+    );
+    return JSON.stringify(retained) === JSON.stringify(remaining)
+      ? previous
+      : undefined;
+  }
   return JSON.stringify(remaining) === JSON.stringify(current.attempts)
     ? current
     : undefined;
@@ -1255,24 +1267,26 @@ const dispatchPolicy = (
 ) => {
   const { engineFor, engine, policyKey, basePolicy, economics, ticket } =
     routing;
-  const current = () => {
+  const isCurrent = (scope: RequestScope) => {
     try {
       return (
         !input.signal?.aborted &&
-        input.isNativeRequestCurrent?.() !== false &&
+        input.isNativeRequestCurrent?.(scope) !== false &&
         input.getCurrentConfig() === input.config &&
         input.config.profiles[input.profileName] === input.profile &&
-        engineFor() === engine &&
-        input.getCurrentMode().mode === mode
+        (scope === 'completion' ||
+          (engineFor() === engine && input.getCurrentMode().mode === mode))
       );
     } catch {
       // A torn-down host cannot authorize a retry or invalidate an emitted answer.
       return false;
     }
   };
+  const current = () => isCurrent('policy');
   return {
     ...bound,
     current,
+    canRecordCompletion: () => isCurrent('completion'),
     admitAttempt: (pair: RoutePair, model: Model<Api>) =>
       economics.admit(pair, mode, recovery, model, bound.decision.activity),
     complete: (model: Model<Api>, message: AssistantMessage) => {

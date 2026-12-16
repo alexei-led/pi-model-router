@@ -375,10 +375,10 @@ const isContentEvent = (event: AssistantMessageEvent): boolean =>
 
 const rememberCompletedTurn = (
   input: GenerationInput,
-  event: Extract<AssistantMessageEvent, { type: 'done' | 'error' }>,
+  message: AssistantMessage,
 ): void => {
-  if (event.type !== 'done' || !input.request.turn) return;
   const turn = input.request.turn;
+  if (!turn) return;
   if (
     !input.request.toolContinuation &&
     // Keep initial advice unshifted: a same-turn replay applies the control to it once.
@@ -400,11 +400,24 @@ const rememberCompletedTurn = (
     decision: input.request.decision,
     config: input.request.config,
     toolCalls: new Set(
-      event.message.content.flatMap((entry) =>
+      message.content.flatMap((entry) =>
         entry.type === 'toolCall' ? [entry.id] : [],
       ),
     ),
   });
+};
+
+const completeGeneration = (
+  input: GenerationInput,
+  target: Model<Api>,
+  message: AssistantMessage,
+): void => {
+  const { request } = input;
+  // The old policy identifies the physical reply but cannot authorize learning.
+  const record = request.canRecordCompletion();
+  if (record) rememberCompletedTurn(input, message);
+  if (record && request.current()) request.complete(target, message);
+  else request.discard();
 };
 
 const runDelegateAttempt = async (
@@ -738,12 +751,10 @@ export const runGenerationAttempts = async (
       generationSucceeded &&
       terminalEvent.type === 'done' &&
       completedTarget &&
-      !input.options?.signal?.aborted &&
-      request.current()
-    ) {
-      rememberCompletedTurn(input, terminalEvent);
-      request.complete(completedTarget, terminalEvent.message);
-    } else if (generationSucceeded) request.discard();
+      !input.options?.signal?.aborted
+    )
+      completeGeneration(input, completedTarget, terminalEvent.message);
+    else if (generationSucceeded) request.discard();
     return {
       status: 'complete',
       generationSucceeded,
