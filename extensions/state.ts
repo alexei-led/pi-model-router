@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
+import { MAX_DEBUG_HISTORY } from './constants';
 import {
   isObjectRecord,
   isRouterActivity,
@@ -9,6 +10,13 @@ import {
   isThinkingLevel,
   parseCanonicalModelRef,
 } from './domain';
+import {
+  decisionObservation,
+  hasValidObservation,
+  isAmount,
+  isBilling,
+  isClassifierRequestId,
+} from './observability/records';
 import type {
   CacheCostShadow,
   ClassifierContextMetrics,
@@ -89,7 +97,7 @@ const isSwitchCost = (value: unknown): value is SwitchCostDiagnostic =>
     isFiniteNumber(value.steadyDeltaUsd)) &&
   typeof value.confidenceOverride === 'boolean';
 
-const isDecision = (value: unknown): value is RoutingDecision =>
+const isDecisionBase = (value: unknown): value is RoutingDecision =>
   isObjectRecord(value) &&
   isRouterTier(value.tier) &&
   isThinkingLevel(value.thinking) &&
@@ -118,6 +126,8 @@ const isDecision = (value: unknown): value is RoutingDecision =>
     'isGenerationFailed',
     'reviewOnly',
   ].every((key) => value[key] === undefined || typeof value[key] === 'boolean');
+const isDecision = (value: unknown): value is RoutingDecision =>
+  isDecisionBase(value) && hasValidObservation(value);
 const isMap = (value: unknown, validate: (entry: unknown) => boolean) =>
   isObjectRecord(value) &&
   Object.entries(value).every(
@@ -229,20 +239,15 @@ const snapshotClassification = (
 ): ClassifierDiagnostics | undefined => {
   if (!isObjectRecord(value)) return undefined;
   const outcome = CLASSIFIER_OUTCOMES.find((entry) => entry === value.outcome);
-  if (!outcome || !isFiniteNumber(value.latencyMs) || value.latencyMs < 0)
-    return undefined;
+  if (!outcome || !isAmount(value.latencyMs)) return undefined;
   const result: ClassifierDiagnostics = { outcome, latencyMs: value.latencyMs };
   const context = snapshotContextMetrics(value.context);
   if (context) result.context = context;
-  if (
-    typeof value.requestId === 'string' &&
-    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value.requestId)
-  )
+  if (isClassifierRequestId(value.requestId))
     result.requestId = value.requestId;
   if (typeof value.model === 'string' && isModelRef(value.model))
     result.model = value.model;
-  if (isFiniteNumber(value.costUsd) && value.costUsd >= 0)
-    result.costUsd = value.costUsd;
+  if (isAmount(value.costUsd)) result.costUsd = value.costUsd;
   if (isRouterTier(value.choice) || value.choice === 'uncertain')
     result.choice = value.choice;
   if (isRouterTier(value.selectedTier))
@@ -321,6 +326,7 @@ const snapshotClassification = (
 
 const snapshotGeneration = (
   value: unknown,
+  targetModelId: string,
 ): GenerationDiagnostics | undefined => {
   if (!isObjectRecord(value)) return undefined;
   const transition = GENERATION_TRANSITIONS.find(
@@ -349,18 +355,36 @@ const snapshotGeneration = (
       return undefined;
     result[key] = number;
   }
-  if (result.attempts === 0) return undefined;
-  if (isFiniteNumber(value.reportedCostUsd) && value.reportedCostUsd >= 0)
+  if (
+    result.attempts === 0 ||
+    !Number.isSafeInteger(
+      result.inputTokens + result.cacheReadTokens + result.cacheWriteTokens,
+    )
+  )
+    return undefined;
+  if (isAmount(value.reportedCostUsd))
     result.reportedCostUsd = value.reportedCostUsd;
-  if (isThinkingLevel(value.delegatedThinking))
-    result.delegatedThinking = value.delegatedThinking;
-  if (isThinkingLevel(value.messageThinking))
-    result.messageThinking = value.messageThinking;
+  if (typeof value.quotaHeld === 'boolean') result.quotaHeld = value.quotaHeld;
+  if (typeof value.effortOverride === 'boolean')
+    result.effortOverride = value.effortOverride;
+  if (isBilling(value.billing)) result.billing = value.billing;
   if (
     result.reportedCostUsd !== undefined &&
     value.costSource === 'pi-usage-estimate'
   )
     result.costSource = value.costSource;
+  // Keep the delegated target and Pi total, never the provider's response ID.
+  if (
+    value.modelMismatch === true ||
+    (value.reportedModel !== undefined && value.reportedModel !== targetModelId)
+  ) {
+    result.modelMismatch = true;
+    return result;
+  }
+  if (isThinkingLevel(value.delegatedThinking))
+    result.delegatedThinking = value.delegatedThinking;
+  if (isThinkingLevel(value.messageThinking))
+    result.messageThinking = value.messageThinking;
   const shadow = value.shadow;
   if (
     isObjectRecord(shadow) &&
@@ -438,7 +462,7 @@ const snapshotPromptControl = (
   return keyword && outcome ? { keyword, outcome } : undefined;
 };
 
-export const snapshotDecision = (
+const snapshotDecisionFields = (
   decision: RoutingDecision,
 ): RoutingDecision => ({
   promptControl: snapshotPromptControl(decision.promptControl),
@@ -482,7 +506,9 @@ export const snapshotDecision = (
     ? decision.bypassReason
     : undefined,
   classification: snapshotClassification(decision.classification),
-  generation: snapshotGeneration(decision.generation),
+  generation: decision.reviewOnly
+    ? undefined
+    : snapshotGeneration(decision.generation, decision.targetModelId),
   proposedRoute: snapshotRecommendation(decision.proposedRoute),
   switchCost: snapshotSwitchCost(decision.switchCost),
   reuse:
@@ -498,6 +524,14 @@ export const snapshotDecision = (
   isBudgetForced: decision.isBudgetForced,
   isGenerationFailed: decision.isGenerationFailed,
 });
+
+export const snapshotDecision = (
+  decision: RoutingDecision,
+): RoutingDecision => {
+  const snapshot = snapshotDecisionFields(decision);
+  snapshot.observation = decisionObservation(decision, snapshot.generation);
+  return snapshot;
+};
 
 export const buildPersistedState = ({
   routerEnabled,
@@ -529,7 +563,7 @@ export const buildPersistedState = ({
     ...(modeOverride ? { modeOverride } : {}),
     debugEnabled,
     widgetEnabled,
-    debugHistory: debugHistory.map(snapshotDecision),
+    debugHistory: debugHistory.slice(-MAX_DEBUG_HISTORY).map(snapshotDecision),
     lastDecision: lastDecision ? snapshotDecision(lastDecision) : undefined,
     lastNonRouterModel,
     accumulatedCost,
