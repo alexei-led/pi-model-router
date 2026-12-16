@@ -865,6 +865,7 @@ const chooseAdvisorRoute = async (
                 input.context,
                 Math.min(256, Math.floor((advisor.maxStateTokens ?? 0) / 4)),
                 input.notificationIndices,
+                advisor.context,
               )
             : undefined));
     input.cache.finishGoal(input.goalScope, goal?.text ? goal : undefined);

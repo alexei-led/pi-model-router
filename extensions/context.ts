@@ -34,7 +34,7 @@ export const extractTextFromContent = (
     .join('\n');
 };
 
-const textOnly = (message: Message, boundary?: { open: boolean }): string =>
+const textOnly = (message: Message, boundary: { open: boolean }): string =>
   typeof message.content === 'string'
     ? maskClassifierText(message.content, boundary)
     : maskClassifierParts(
@@ -168,21 +168,100 @@ const excerpt = (text: string, tokenLimit: number): ClassifierTextExcerpt => {
   };
 };
 
+const permitsTool = (
+  mode: ClassifierContextConfig['toolResults'],
+  isError: boolean,
+) =>
+  mode === 'recent' ||
+  mode === 'last' ||
+  (mode === 'last-error' && isError === true);
+
+// Select by structure first. Mask in transcript order before allocating any
+// tokens, including when only the current request will become a goal anchor.
+const selectRequestText = (
+  context: Context,
+  options: ClassifierContextConfig,
+  notifications: ReadonlySet<number>,
+) => {
+  const latest = context.messages.findLastIndex(
+    (message, index) => message.role === 'user' && !notifications.has(index),
+  );
+  const loopMessages = context.messages.slice(latest + 1);
+  const turns: Message[][] = [];
+  let end = latest;
+  for (
+    let index = latest - 1;
+    index >= 0 && turns.length < Math.max(1, options.previousTurns);
+    index--
+  ) {
+    if (context.messages[index]?.role !== 'user' || notifications.has(index))
+      continue;
+    turns.push(context.messages.slice(index, end));
+    end = index;
+  }
+  const boundary = { open: false };
+  const dialogue: {
+    role: 'user' | 'assistant';
+    text: string;
+    turn: number;
+    scope: 'current' | 'previous' | 'notification';
+  }[] = [];
+  const toolCandidates: {
+    text: string;
+    isError: boolean;
+    scope: 'current' | 'previous';
+  }[] = [];
+  for (const [turn, messages] of turns.reverse().entries()) {
+    const answer =
+      options.previousTurns > 0
+        ? messages.findLastIndex(
+            (message) =>
+              message.role === 'assistant' &&
+              message.content.some(
+                (part) => part.type === 'text' && part.text.trim(),
+              ),
+          )
+        : -1;
+    const tool =
+      turn === turns.length - 1 &&
+      !loopMessages.some((message) => message.role === 'toolResult')
+        ? messages.findLastIndex((message) => message.role === 'toolResult')
+        : -1;
+    for (const [index, message] of messages.entries()) {
+      if (message.role === 'toolResult') {
+        if (index === tool && permitsTool(options.toolResults, message.isError))
+          toolCandidates.push({
+            text: textOnly(message, boundary).trim(),
+            isError: message.isError === true,
+            scope: 'previous',
+          });
+      } else if (
+        options.previousTurns > 0 &&
+        ((index === 0 && message.role === 'user') ||
+          (index === answer && message.role === 'assistant'))
+      ) {
+        const text = textOnly(message, boundary);
+        if (text.trim())
+          dialogue.push({ role: message.role, text, turn, scope: 'previous' });
+      }
+    }
+  }
+  const current = context.messages[latest];
+  const request = current ? textOnly(current, boundary) : '';
+  return { request, boundary, dialogue, toolCandidates, loopMessages };
+};
+
 /** A bounded runtime-only task anchor, not a persisted transcript. */
 export const currentGoalExcerpt = (
   context: Context,
   maxTokens: number,
   notificationIndices: readonly number[] = [],
-): ClassifierTextExcerpt => {
-  const notifications = new Set(notificationIndices);
-  const message = context.messages.findLast(
-    (entry, index) => entry.role === 'user' && !notifications.has(index),
-  );
-  return excerpt(
-    message ? textOnly(message) : '',
+  options: ClassifierContextConfig = DEFAULT_CLASSIFIER_CONTEXT,
+): ClassifierTextExcerpt =>
+  excerpt(
+    selectRequestText(context, options, new Set(notificationIndices)).request,
     Math.max(0, Math.floor(maxTokens)),
   );
-};
 
 /** Fixed structural selection, not intent scoring. Only selected text reaches the configured classifier. */
 export const buildClassifierContext = (
@@ -195,113 +274,54 @@ export const buildClassifierContext = (
     ? Math.max(0, Math.floor(maxTokens))
     : 0;
   const notifications = new Set(notificationIndices);
-  const latest = context.messages.findLastIndex(
-    (message, index) => message.role === 'user' && !notifications.has(index),
-  );
-  const current = context.messages[latest];
-  const loopMessages = context.messages.slice(latest + 1);
+  const { request, boundary, dialogue, toolCandidates, loopMessages } =
+    selectRequestText(context, options, notifications);
   const currentLoop =
     options.currentLoopMessages > 0
       ? loopMessages.slice(-options.currentLoopMessages)
       : [];
-  const currentToolResults = currentLoop.filter(
+  const lastTool = currentLoop.findLastIndex(
     (message) => message.role === 'toolResult',
   );
-  const loopToolSelection =
-    options.toolResults === 'recent'
-      ? currentToolResults
-      : options.toolResults === 'last'
-        ? currentToolResults.slice(-1)
-        : options.toolResults === 'last-error'
-          ? currentToolResults
-              .slice(-1)
-              .filter((message) => message.isError === true)
-          : [];
+  for (const [index, message] of currentLoop.entries()) {
+    if (message.role === 'toolResult') {
+      if (
+        (index !== lastTool && options.toolResults !== 'recent') ||
+        !permitsTool(options.toolResults, message.isError)
+      )
+        continue;
+      const text = textOnly(message, boundary).trim();
+      if (text)
+        toolCandidates.push({
+          text,
+          isError: message.isError === true,
+          scope: 'current',
+        });
+    } else if (message.role === 'user' || message.role === 'assistant') {
+      const text = textOnly(message, boundary).trim();
+      if (text)
+        dialogue.push({
+          role: message.role,
+          text,
+          turn: -1,
+          scope: notifications.has(
+            context.messages.length - currentLoop.length + index,
+          )
+            ? 'notification'
+            : 'current',
+        });
+    }
+  }
   const goalBudget = currentLoop.length ? Math.floor(budget / 2) : budget;
-  const boundary = { open: false };
   const state: ClassifierContextState = {
-    currentRequest: excerpt(
-      current ? textOnly(current, boundary) : '',
-      goalBudget,
-    ),
+    currentRequest: excerpt(request, goalBudget),
     recentDialogue: [],
     recentToolEvidence: [],
   };
   let remaining =
     budget - estimateClassifierTextTokens(state.currentRequest.text);
-  const turns: { start: number; end: number }[] = [];
-  let end = latest;
-  for (
-    let index = latest - 1;
-    index >= 0 && turns.length < Math.max(1, options.previousTurns);
-    index--
-  ) {
-    if (context.messages[index]?.role !== 'user' || notifications.has(index))
-      continue;
-    turns.push({ start: index, end });
-    end = index;
-  }
-  const dialogue: {
-    role: 'user' | 'assistant';
-    text: string;
-    turn: number;
-    scope: 'current' | 'previous' | 'notification';
-  }[] = [];
-  // Preserve key boundaries across selected progress and tool messages, even
-  // when history is later allocated in reverse priority or clipped away.
-  const loopText = new Map<Message, string>();
-  for (const message of currentLoop) {
-    if (
-      message.role === 'assistant' ||
-      message.role === 'user' ||
-      (message.role === 'toolResult' && loopToolSelection.includes(message))
-    )
-      loopText.set(message, textOnly(message, boundary).trim());
-  }
-  const loopDialogue = currentLoop.flatMap((message, index) => {
-    if (message.role !== 'assistant' && message.role !== 'user') return [];
-    const text = loopText.get(message);
-    return text
-      ? [
-          {
-            role: message.role,
-            text,
-            turn: -1 - index,
-            scope: notifications.has(
-              context.messages.length - currentLoop.length + index,
-            )
-              ? ('notification' as const)
-              : ('current' as const),
-          },
-        ]
-      : [];
-  });
   // Current task progress receives the history budget before older completed turns.
-  for (const entry of loopDialogue.reverse()) dialogue.push(entry);
-  for (const [turn, bounds] of turns
-    .slice(0, options.previousTurns)
-    .entries()) {
-    const messages = context.messages.slice(bounds.start, bounds.end);
-    const user = messages[0];
-    const answer = messages.findLast(
-      (message) =>
-        message.role === 'assistant' && textOnly(message).trim().length > 0,
-    );
-    if (answer)
-      dialogue.push({
-        role: 'assistant',
-        text: textOnly(answer),
-        turn,
-        scope: 'previous',
-      });
-    if (user && textOnly(user).trim())
-      dialogue.push({
-        role: 'user',
-        text: textOnly(user),
-        turn,
-        scope: 'previous',
-      });
-  }
+  dialogue.reverse();
   let historyBudget = Math.min(remaining, options.maxHistoryTokens);
   const includedTurns = new Set<number>();
   for (const [index, entry] of dialogue.entries()) {
@@ -318,32 +338,6 @@ export const buildClassifierContext = (
     historyBudget -= selectedTokens;
     remaining -= selectedTokens;
   }
-  const loopTools = loopToolSelection.flatMap((message) => {
-    const text = loopText.get(message);
-    return text
-      ? [{ text, isError: message.isError === true, scope: 'current' as const }]
-      : [];
-  });
-  const priorTool = turns[0]
-    ? context.messages
-        .slice(turns[0].start, turns[0].end)
-        .findLast((message) => message.role === 'toolResult')
-    : undefined;
-  const toolCandidates = loopTools.length
-    ? loopTools
-    : !loopMessages.some((message) => message.role === 'toolResult') &&
-        priorTool?.role === 'toolResult' &&
-        (options.toolResults === 'last' ||
-          options.toolResults === 'recent' ||
-          (options.toolResults === 'last-error' && priorTool.isError === true))
-      ? [
-          {
-            text: textOnly(priorTool).trim(),
-            isError: priorTool.isError === true,
-            scope: 'previous' as const,
-          },
-        ]
-      : [];
   let toolBudget = Math.min(remaining, options.maxToolTokens);
   const newestTools = [...toolCandidates].reverse();
   for (const [index, entry] of newestTools.entries()) {

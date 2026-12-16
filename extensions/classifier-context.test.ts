@@ -640,6 +640,155 @@ describe('classifier evidence masking before truncation', () => {
     expect(context.messages[0]?.content).toContain('HIDDEN');
   });
 
+  it.each([false, true])(
+    'masks across selected prior turns, tools, request and loop in transcript order (tool first: %s)',
+    (toolFirst) => {
+      const answer = (text: string) =>
+        message({ content: [{ type: 'text', text }] });
+      const previous = [answer('HIDDEN_ANSWER'), tool('HIDDEN_TOOL', true)];
+      const context = {
+        messages: [
+          user(`public ${'x'.repeat(2000)} -----BEGIN PRIVATE KEY-----`),
+          answer('HIDDEN_OLD'),
+          user('HIDDEN_USER'),
+          ...(toolFirst ? previous.reverse() : previous),
+          user('HIDDEN_REQUEST'),
+          answer('HIDDEN_PROGRESS'),
+          user('-----END PRIVATE KEY-----\nsafe notification'),
+        ],
+      };
+      const { state, metrics } = buildClassifierContext(
+        context,
+        100,
+        { ...options, maxHistoryTokens: 80 },
+        [7],
+      );
+      expect(JSON.stringify(state)).not.toContain('HIDDEN');
+      expect(state.recentDialogue.at(-1)?.text).toContain('safe notification');
+      expect(state.recentToolEvidence[0]?.text).toBe('[masked]');
+      expect(state.currentRequest.text).toBe('[masked]');
+      expect(currentGoalExcerpt(context, 5, [7])).toEqual(state.currentRequest);
+      expect(metrics.truncatedBlocks).toBeGreaterThan(0);
+      expect(
+        metrics.currentRequestTokens +
+          metrics.historyTokens +
+          metrics.toolTokens,
+      ).toBeLessThanOrEqual(100);
+      expect(context.messages[5]?.content).toBe('HIDDEN_REQUEST');
+    },
+  );
+
+  it('carries a clipped prior answer into selected loop tools without consulting superseded evidence', () => {
+    const context: Context = {
+      messages: [
+        user('old'),
+        {
+          ...tool('', true),
+          get content(): never {
+            throw new Error('read superseded prior tool');
+          },
+        },
+        message({
+          content: [{ type: 'text', text: '-----BEGIN PRIVATE KEY-----' }],
+        }),
+        user('HIDDEN_REQUEST'),
+        { role: 'system', content: '-----END PRIVATE KEY-----', timestamp: 2 },
+        tool('HIDDEN_TOOL'),
+        tool('-----END PRIVATE KEY-----\nsafe'),
+      ],
+    };
+    const policy = {
+      ...options,
+      maxHistoryTokens: 0,
+      toolResults: 'recent' as const,
+    };
+    const { state } = buildClassifierContext(context, 100, policy);
+    expect(state.recentDialogue).toEqual([]);
+    expect(state.currentRequest.text).toBe('[masked]');
+    expect(state.recentToolEvidence.map((entry) => entry.text)).toEqual([
+      '[masked]',
+      '[masked]\nsafe',
+    ]);
+    expect(currentGoalExcerpt(context, 10, [], policy)).toEqual(
+      state.currentRequest,
+    );
+  });
+
+  it('honors the configured prior tool selection for anchors even without dialogue', () => {
+    const excluded = {
+      ...tool(''),
+      get content(): never {
+        throw new Error('read excluded tool');
+      },
+    };
+    const context = {
+      messages: [
+        user('old'),
+        excluded,
+        tool('-----BEGIN RSA PRIVATE KEY-----'),
+        user('HIDDEN_GOAL'),
+        message({
+          content: [
+            { type: 'text', text: '-----END RSA PRIVATE KEY-----\nsafe' },
+          ],
+        }),
+      ],
+    };
+    const policy = { ...options, previousTurns: 0 };
+    expect(currentGoalExcerpt(context, 10, [], policy).text).toBe('[masked]');
+    const { state } = buildClassifierContext(context, 100, policy);
+    expect(state.currentRequest.text).toBe('[masked]');
+    expect(state.recentDialogue.map((entry) => entry.text)).toEqual([
+      '[masked]\nsafe',
+    ]);
+    expect(state.recentToolEvidence[0]?.scope).toBe('previous');
+    const disabled = { ...policy, toolResults: 'none' as const };
+    const skipped = {
+      messages: [user('old'), excluded, user('ordinary goal')],
+    };
+    expect(currentGoalExcerpt(skipped, 10, [], disabled).text).toBe(
+      'ordinary goal',
+    );
+    expect(
+      buildClassifierContext(skipped, 100, disabled).state.recentToolEvidence,
+    ).toEqual([]);
+  });
+
+  it('closes a prior assistant key at a later tool without reading thinking or tool arguments', () => {
+    const context = {
+      messages: [
+        user('safe user'),
+        message({
+          content: [{ type: 'text', text: '-----BEGIN PRIVATE KEY-----' }],
+        }),
+        message({
+          content: [
+            {
+              type: 'thinking',
+              get thinking(): never {
+                throw new Error('read thinking');
+              },
+            },
+            {
+              type: 'toolCall',
+              id: 'c',
+              name: 'test',
+              get arguments(): never {
+                throw new Error('read arguments');
+              },
+            },
+          ],
+        }),
+        tool('HIDDEN\n-----END PRIVATE KEY-----\nsafe tool', true),
+        user('safe request'),
+      ],
+    };
+    const { state } = buildClassifierContext(context, 100);
+    expect(state.recentToolEvidence[0]?.text).toBe('[masked]\nsafe tool');
+    expect(state.currentRequest.text).toBe('safe request');
+    expect(currentGoalExcerpt(context, 20)).toEqual(state.currentRequest);
+  });
+
   it('masks a split private key and API token before clipping goals and tool blocks', () => {
     const context: Context = {
       messages: [
