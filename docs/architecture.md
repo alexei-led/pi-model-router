@@ -15,7 +15,7 @@ flowchart LR
         Router --> State[("Session entries")]
         State --> UI["Status and commands"]
     end
-    subgraph External["External advisor service"]
+    subgraph External["Advisor service · local or remote"]
         Classifier["Configured Pi classifier"]
     end
     Router <-->|"Bounded text + candidate IDs / advice"| Classifier
@@ -53,9 +53,9 @@ Configuration normalization adds [built-in activity presets](activity-routing.md
 ```mermaid
 flowchart TD
     Start["Validate request and eligible routes"] --> Policy["Continuation, pin, budget, then candidate count"]
-    Policy -->|"Local rule selects a route"| Generate["Revalidate and generate through Pi"]
+    Policy -->|"Local route"| Generate["Revalidate and generate through Pi"]
     Policy -->|"Advice needed"| Advisor["Configured Pi classifier"]
-    Advisor -->|"Valid choice"| Switch["Initial selection or in-loop cost policy"]
+    Advisor -->|"Valid choice"| Switch["Engine selection and movement checks"]
     Switch -->|"Accepted"| Accepted["Selected route"]
     Accepted --> Generate
     Switch -->|"Held"| Incumbent["Eligible incumbent"]
@@ -75,15 +75,17 @@ flowchart TD
     class Baseline local
 ```
 
-A valid continuation normally reuses its actual route. Periodic background classification can recommend a current eligible cell, and a fresh result may apply on the immediately following request after switch-cost policy. Invalid or stale advice retains the valid incumbent. For an invalid continuation, the router chooses a compatible local route without advice; it first tries the model that issued the tool calls in its recorded tier, then the eligible baseline.
-A pin or budget decision still takes priority. A mid-loop switch rereads the full context without the turn cache.
+A valid continuation normally reuses its actual route. Periodic background classification can recommend a current eligible cell, and a fresh result can apply on the immediately following request after engine policy. Invalid or stale advice retains the valid incumbent. For an invalid continuation, the router chooses a compatible local route without advice; it first tries the model that issued the tool calls in its recorded tier, then the eligible baseline.
+A pin or budget decision still takes priority. A mid-loop switch delegates the generation context to the new target; the router cannot transfer a provider cache.
 Pins and budget policy bypass advisors. One effective plan bypasses advice; a single tier with distinct activity cells can still request activity advice.
 The budget is a soft generation-cost policy, not a billing cap.
 
 Eligibility requires provider availability, input support, and at least one allowed effort level.
 Local declarations can restrict registry capabilities but cannot grant capabilities.
 An unsupported effort runs at the nearest allowed level, as in Pi: the next higher level, else the next lower level.
-The route, status line, log, and Pi's footer show the level that runs.
+With `effortPolicy: "table"`, mapping instead rounds down only. Router diagnostics
+identify the routed level, not a backend guarantee. Pi's logical footer and
+assistant-message stamp need not reflect physical effort.
 
 Unpinned selection also skips a route whose context window cannot hold the request at 90% fill.
 The request size is the larger of the last valid usage plus later messages and Pi's text estimate of the whole transcript.
@@ -114,8 +116,10 @@ An ineligible preference falls through to the existing transform, not an implici
 retry. `modes.ts` holds that pure legacy/custom transform: for each cell it returns
 the source tier, effort and lever (`model`, `effort` or `none`). `routing.ts` checks the lever's source route for
 availability and context fit, and stores the result in the plan's attempts,
-`thinkingOverrides` and `mode` provenance. Pins skip the transform. `micro` and
-an effort override keep the configured pair. Plan IDs contain the transformed
+`thinkingOverrides` and `mode` provenance. Pins and tier effort overrides skip the transform.
+Automatic transforms leave `micro` alone. Explicit `modeRoutes` can change it,
+use their own fallbacks and do not require price proof for `cost`. The table
+effort policy disables the legacy transform, not explicit or built-in targets. Plan IDs contain the transformed
 pairs, and the advice fence contains the mode and normalized profile, so advice
 made under another mode/configuration cannot match. A plan snapshots only its
 selected declaration, not unselected mode alternatives. UI cell revisions include
@@ -134,22 +138,54 @@ cache holds this state, and it is not persisted. Request preparation raises an
 unpinned selection to the floor after continuation handling. A signature
 escalates only once.
 
+## Engine boundary
+
+`provider-request.ts` uses the effective mode, engine and policy, starts one learning
+observation and builds an eligible matrix. It can rebuild the matrix after
+advice or on recovery. `provider-economics.ts` checks history and provider holds
+for every engine. Live Auto also applies per-mode model restrictions and cold
+credits eligibility to individual attempts. The adapter repeats these checks
+at dispatch. Eligibility changes can invalidate the advised matrix; no cached
+candidate ID bypasses current validation.
+
+`provider-engine.ts` gives the pure selector a Table choice, the original
+accepted demand, any valid continuing incumbent, and numeric or categorical
+facts for at most 32 cells. The selector returns opaque IDs, not models or
+new plans. The adapter binds a selection back to a validated plan. A missing
+permitted selection fails closed. [Ranking](user-guide.md#how-auto-ranks-routes)
+uses exact effective effort and accepted activity; [movement](routing-modes.md#when-a-proposed-move-waits)
+uses fresh advice and the current task only. Shadow executes Table while
+calculating a separate post-check Auto choice over the same request. There
+is no speculative generation, second classification or simulated history.
+
+`provider-learning.ts` issues a request ticket. A newer request or reset
+invalidates it. Native owner, branch ancestry, configuration, policy and a
+context prefix digest fence reuse. Only a current successful result with
+matching identity, uncut context and attributable effort can update local
+estimates. An actual fallback can become the incumbent; it does not inherit
+votes for the failed primary. Neither proposed nor Shadow choices are
+observations of generation.
+
 ## Advisor contract
 
 The selected Pi classifier receives bounded current text,
 recent dialogue, and permitted tool evidence.
 It never receives system prompts, tool definitions, thinking blocks, tool arguments, binary blocks, or raw configuration.
-Selected text can still contain private data. Filtering is not redaction.
+Credential-pattern masking runs on classifier evidence before excerpting and
+again at payload assembly, not on generation messages. Selected text can still
+contain private data. See [privacy and limits](classifier-advisor.md#privacy).
 
 A candidate ID represents the tier, canonical representative model, and effort.
-An optional activity answer describes the durable goal. An independent phase answer may select ops for bounded verification or execution, or a same-tier debug/code preference for an ops goal that requires reasoning/production. The resulting activity resolves the actual matrix cell;
+An optional activity answer describes the durable goal. An independent phase answer can select ops for bounded verification or execution, or a same-tier debug/code preference for an ops goal that requires reasoning/production. The resulting activity resolves the actual matrix cell;
 it cannot extend the matrix or change the cell's generation fallback list.
 The adapter rejects unknown IDs, invalid confidence, malformed distributions, and oversized responses.
 It accepts only a current candidate. The [classifier guide](classifier-advisor.md) documents configuration and probability selection.
 
 One absolute deadline covers context preparation, HTTP attempts, backoff, and response reading.
 Only documented transient statuses qualify for a retry inside that deadline.
-Pi classifier retries run only within the shared total deadline.
+Initial and background operations share a bounded [outage circuit](classifier-advisor.md#temporary-classifier-outages)
+per provider runtime and approval identity. An open circuit follows the same
+baseline/incumbent paths as unavailable advice.
 
 ## Route reuse and generation
 
@@ -164,15 +200,15 @@ sequenceDiagram
         R->>J: Bounded text and candidate IDs
         J-->>R: Choice, confidence, distribution
     end
+    Note over R: Controls<br/>and engine
     R->>M: Revalidate and delegate
     M-->>R: Generation events and usage
     R-->>Pi: Forward stream
     Pi->>R: Tool results for the same turn
-    R->>R: Validate route and tool identities
+    Note over R: Validate tools<br/>Use fresh review<br/>and engine
     opt Periodic review eligible
         R->>J: Current-loop bounded text (background)
     end
-    R->>R: Apply fresh previous review + switch-cost policy
     R->>M: Delegate current eligible route without awaiting review
     M-->>R: Continuation events and usage
     R-->>Pi: Forward stream
@@ -184,9 +220,11 @@ The bounded cache stores the actual successful route and its immutable selected-
 
 Reuse requires matching session, user turn, profile, policy, configuration, branch ancestry, model, and tool-result identities.
 When the caller omits `sessionId`, the key uses Pi's native session ID.
-Changed capabilities or configuration invalidate reuse. New user-role steering messages change turn identity and abort prior background review. A bounded runtime-only goal anchor survives a new user turn only on a valid, confident continuation answer, fenced by native owner, branch ancestry, preceding user-message identity, config and request epoch. Native-provenance notifications preserve the goal and continuation; see [notification recognition](classifier-advisor.md#goals-steering-and-notifications). Valid tool-result continuations may schedule a periodic nonblocking classifier review; only the immediately following request may consume it. Branch/policy/plan/matrix identity changes, changed message prefixes and expiry drop the result. Phase advice additionally requires an exact context snapshot; appended evidence retains only otherwise valid tier/goal advice. The original provider `sessionId` passes through unchanged.
+Changed capabilities or configuration invalidate reuse. New user-role steering messages change turn identity and abort prior background review. A bounded runtime-only goal anchor survives a new user turn only on a valid, confident continuation answer, fenced by native owner, branch ancestry, preceding user-message identity, config and request epoch. Native-provenance notifications preserve the goal and continuation; see [notification recognition](classifier-advisor.md#goals-steering-and-notifications). Valid tool-result continuations can schedule a periodic nonblocking classifier review; only the immediately following request can consume it. Branch/policy/plan/matrix identity changes, changed message prefixes and expiry drop the result. Phase advice additionally requires an exact context snapshot; appended evidence retains only otherwise valid tier/goal advice. The original provider `sessionId` passes through unchanged.
 
-First-word prompt controls run after initial advice or baseline, without changing the advice cache or goal anchor. A tier control resolves within the eligible matrix with the accepted activity and destination mode; an effort control makes a request-local immutable derivative with the source plan ID and the exact per-attempt supported effort. Valid reuse checks the current source plan and the actual attempted pair. Keyed continuations do not schedule or apply background route reviews; if reuse fails, do not reparse the previous user prompt. Provider hold and generation fallback handling are unchanged.
+One-shot effort is claimed after cancellable initial advice against a new
+matching native user entry. A first-word control supersedes and consumes the
+queue. Both adjust the Table result without Auto ranking or goal mutation. A tier control resolves within the eligible matrix with the accepted activity and destination mode; an effort control makes a request-local immutable derivative with the source plan ID and the exact per-attempt supported effort. Valid reuse checks the current source plan and the actual attempted pair. Keyed continuations do not schedule or apply background route reviews; if reuse fails, do not reparse the previous user prompt. Provider hold and generation fallback handling are unchanged.
 Context truncation, the last resort after the window check, removes complete old user turns and preserves system instructions and the active tool chain.
 Its text estimate does not guarantee a fit for images or oversized active turns.
 
@@ -237,19 +275,28 @@ not native pi-subagents policy propagation.
 | The stream ends without a terminal event.                                 | Return an incomplete-stream error.                       | Apply the same visibility and cancellation limits to retries.      |
 | A Google thought-signature continuation loses its compatible prior model. | Fail the continuation.                                   | Do not send it to an incompatible model.                           |
 
-Quota holds apply at delegation, not in the advisor's route matrix. Physical
-targets are skipped in the selected cell's configured order. A confirmed
+Provider holds filter the matrix before advice **and** the attempts at
+delegation. Surviving attempts keep their configured order. A confirmed
 account-wide limit can hold a user-defined quota group; a generic 429 cannot.
 An attempt can record a hold after output without replaying the response.
 Holds belong to the active provider registration and are not persisted in
 session snapshots. See [fallback configuration](user-guide.md#configure-fallbacks).
 
+A generation request can also fail for incompatible history. An exact-model
+`requiresOwnHistory` declaration prevents switching in **either** direction
+across assistant identities, even on a pin or retry. Reported substitutions
+can restrict compatibility but never authorize a target. A terminal mismatch
+keeps Pi's usage estimate and suppresses effort attribution, cache learning and
+the measured-token comparison. A registry-checked reported ID is for transient
+display, not model discovery or authentication.
+
 ## State and cost
 
 | State                   | Lifetime          | Contents                                                                                                          |
 | ----------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Runtime route cache     | Current process   | Turn hashes, branch identity, tool IDs, shared advice, and eligible routes.                                       |
-| `router-state` entries  | Pi session branch | Profile, pins, cost, display controls, latest decision, and up to 50 debug decisions, with native owner identity. |
+| Provider runtime | Current registration | Turn hashes, branch identity, tool IDs, shared advice, goals, plans, circuit, provider holds, cache observations, votes and dwell. |
+| Extension runtime | Current owner and branch | Session engine override, one-shot effort, current engine snapshot and opt-in replay buffer. No restore from session records. |
+| `router-state` entries  | Pi session branch | Profile, pins, effort, mode override, cost, display controls, latest decision and up to 50 generation/review observations with native owner identity. |
 | Profile preference file | Across sessions   | Last explicitly selected profile. Explicit startup selection takes priority.                                      |
 
 Snapshots use deep copies and field-level validation.
@@ -260,12 +307,22 @@ Every terminal attempt contributes its reported cost before a fallback decision.
 Missing usage remains unknown. Advisor costs are outside the generation budget.
 The final UI update cannot prevent persistence.
 
-`economics.ts` calls Pi `calculateCost()` for hypothetical cache scenarios on the same measured token workload, including request-wide input pricing tiers.
-This diagnostic comparison does not itself select routes. `switch-policy.ts` separately prices a cold first target request plus a bounded cache-read horizon and compares it with the incumbent estimate using the last observed read share. The user profile can override classifier thresholds and add exact notification types without changing classifier consent. Profile switch-policy patches inherit global values before mode and session patches. Cost sensitivity controls the accepted premium for fresh in-loop advice; relevant strong tier/activity advice may override it. New user-turn advice starts a new task and is not held by the previous task's estimate. Both stay and future target requests use the same observed read-share scenario; the first target request is cold. Rebuild premium and steady price difference are separate diagnostics, and shared-effort rebuild metadata never implies free generation. An explicit exact-model `effortCacheSharing: shared` declaration removes cache rebuild cost for same-model effort changes; unknown metadata allows the change without claiming preservation. These catalog scenarios contain no physical cache state or guessed TTL.
-A restored branch does not restore a server cache. Same-model effort changes without explicit metadata do not imply cache preservation.
-The [evaluation](evaluation.md#cost-method) states the cost assumptions and evidence limits.
+Pi's `calculateCost()` prices hypothetical workloads, not the accumulated
+budget. The common tariff helper applies the prompt-wide tier, including
+reads and writes, to a scratch usage object. The measured all-new/all-read
+comparison is diagnostic. Table's review check retains its legacy cold-first
+path without explicit cache or return policy or disabled retention. Auto
+uses horizon estimates, reuse observations and evidence scales. See [cost
+assumptions](user-guide.md#read-costs-and-cache-data) and [evidence limits](evaluation.md#cost-method).
 
-Queued controls activate at an owned user boundary: `before_agent_start` handles ordinary prompts, and the awaited user `message_end` handles consumed steering/follow-up messages. Input queueing, assistant messages and tool results do not activate them. Both paths share atomic validation, logical-model refresh and persistence.
+The branch ledger stores allowlisted decision summaries, not engine inputs.
+Replay captures are separate, bounded, opt-in and invalidated on lifecycle
+changes. An explicit [export](user-guide.md#export-a-decision-replay) writes
+versioned selector inputs with step-local ordinals. The offline reader calls
+the same pure selector; no transcript, registry, inference or policy mutation
+is required. A recorder failure cannot trigger a generation retry.
+
+Applied inspector drafts activate at an owned user boundary: `before_agent_start` handles ordinary prompts, and the awaited user `message_end` handles consumed steering/follow-up messages. Input queueing, assistant messages and tool results do not activate them. Both paths share atomic validation, logical-model refresh and persistence.
 
 ## Module ownership
 
@@ -273,6 +330,8 @@ Queued controls activate at an owned user boundary: `before_agent_start` handles
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `index.ts`               | Wire Pi lifecycle hooks, extension state, branch restoration, commands, provider, and UI.                                                                    |
 | `config.ts`              | Load, merge and normalize configuration and per-target default-mode metadata, preserving explicit declarations.                                              |
+| `model-metadata.ts` | Reconcile exact aliases and preserve model restrictions independently of route-local declarations. |
+| `effort-queue.ts` | Bind one pending effort step to native owner, profile, ancestry and the next matching user entry. |
 | `activity-presets.ts`    | Exact-ID family recognition, built-in activity declarations and default-owned OpenAI mode preferences. No auth or transport.                                 |
 | `domain.ts`              | Parse canonical model references and validate pure tier, effort, and pin values; no config I/O.                                                              |
 | `routing.ts`             | Build immutable eligible cell plans and apply baseline, pin, budget, input, context-fit, and effort policy.                                                  |
@@ -280,6 +339,11 @@ Queued controls activate at an owned user boundary: `before_agent_start` handles
 | `escalation.ts`          | Detect repeated tool failures and hold the escalation floor.                                                                                                 |
 | `provider.ts`            | Register logical profile models from live capabilities, create the provider-scoped turn cache, and adapt Pi's stream API.                                    |
 | `provider-request.ts`    | Build turn identity, validate continuation reuse, resolve a current matrix cell, and coordinate classifier advice.                                           |
+| `provider-engine.ts`, `provider-economics.ts` | Bind validated plans, history boundaries, holds, ratings and prices to selection and dispatch. |
+| `engine/`, `evidence/` | Pure candidate ranking, movement checks, decision snapshots and exact capability lookup. |
+| `provider-learning.ts`, `economics/` | Fence learning updates; track bounded cache estimates and price tariffs, horizons and return risk. |
+| `provider-replay.ts`, `observability/` | Fence runtime captures; sanitize records, aggregate retained metrics, encode, export and replay one-step comparisons. |
+| `privacy/` | Mask classifier text and track transient failures per runtime and classifier approval. |
 | `provider-turns.ts`      | Keep bounded continuation/advice caches and retain selected plans and reference-count shared classifier flights for one session-owned provider registration. |
 | `provider-failover.ts`   | Capture allowlisted provider evidence, classify failures and track bounded in-memory model and quota-group holds.                                            |
 | `provider-generation.ts` | Revalidate physical targets, run configured generation fallbacks before visible content, account for attempts, and forward events.                           |
@@ -296,6 +360,7 @@ Queued controls activate at an owned user boundary: `before_agent_start` handles
 | `ui/runtime.ts`          | Own transient snapshots, queued control transactions, observations, and capability revalidation.                                                             |
 | `ui/controls.ts`         | Validate control edits without terminal dependencies.                                                                                                        |
 | `ui/presentation.ts`     | Format sanitized snapshots and fixed local reasons without host or terminal dependencies.                                                                    |
+| `ui/diagnostics.ts`, `ui/insights.ts` | Present current engine choices, holds, evidence, policy and branch diagnostics. |
 | `ui/format.ts`           | Format money, time, percents, model names and tier bars. One source for every surface.                                                                       |
 | `ui/notices.ts`          | Build the model-change line, short decision reasons and the shared thinking messages.                                                                        |
 | `ui/output.ts`           | Draw multi-line command output as a session entry that stays out of model context.                                                                           |
@@ -316,6 +381,6 @@ Pending session controls use field-level compare-and-set, activate before the ne
 and are revalidated against current capabilities. They never enable privacy settings.
 The inspector's transient state is cleared on reload, session replacement, and shutdown.
 Activated pins and effort retain the existing branch persistence.
-Usage and switch history project the profile's retained debug observations, not a new accounting ledger. Model switches require adjacent known generation targets; effort-only changes are separate and review-only records cannot establish a generation transition. Classifier last-operation diagnostics are transient, allowlisted observations independent of history collection, refreshed when the selected advice is available. They never attest backend authentication.
+Usage separates profile views from overlapping all-profile branch aggregates. Neither creates a new accounting ledger. Model switches require adjacent known generation targets; effort-only changes are separate and review-only records cannot establish a generation transition. Classifier last-operation diagnostics are transient, allowlisted observations independent of history collection, refreshed when the selected advice is available. They never attest backend authentication.
 
 Strict TypeScript, Biome cycle and directional-import rules, a production-only complexity ratchet, and per-module V8 coverage gates protect these boundaries. Behavior tests use Pi 1.5.2 SDK types, real host startup, and in-memory providers; the extension supports Pi 1.1.0 and newer. Classifier transport tests use synthetic fixtures. They do not use live credentials.
