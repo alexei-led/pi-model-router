@@ -536,6 +536,19 @@ const failureOutcome = (
   ...(partialMessage ? { partialMessage } : {}),
 });
 
+const exhaustedError = (blocked: ReadonlySet<string>, lastError: unknown) => {
+  if (blocked.size)
+    return new Error(
+      `No configured model could complete. On hold: ${[...blocked].join('; ')}.`,
+    );
+  if (lastError instanceof Error) return lastError;
+  return new Error(
+    typeof lastError === 'string'
+      ? lastError
+      : 'Failed to delegate to any model in the chain.',
+  );
+};
+
 export const runGenerationAttempts = async (
   input: GenerationInput,
 ): Promise<GenerationOutcome> => {
@@ -725,22 +738,21 @@ export const runGenerationAttempts = async (
       }
     }
 
-    if (!success)
-      return failureOutcome(
-        blocked.size
-          ? new Error(
-              `No configured model could complete. On hold: ${[...blocked].join('; ')}.`,
-            )
-          : lastError instanceof Error
-            ? lastError
-            : new Error(
-                typeof lastError === 'string'
-                  ? lastError
-                  : 'Failed to delegate to any model in the chain.',
-              ),
-        true,
-        generationAborted,
-      );
+    if (!success) {
+      const error = exhaustedError(blocked, lastError);
+      // Only Pi can initiate a new request. Output and aborts stop above.
+      if (
+        attempts &&
+        !blocked.size &&
+        !generationAborted &&
+        request.onControlFailure &&
+        decision.promptControl &&
+        request.current() &&
+        request.canRecordCompletion()
+      )
+        request.onControlFailure(decision.promptControl, error.message);
+      return failureOutcome(error, true, generationAborted);
+    }
     if (!terminalEvent)
       return failureOutcome(
         new Error('Provider stream ended without a terminal event.'),
