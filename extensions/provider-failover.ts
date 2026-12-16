@@ -40,9 +40,8 @@ const future = (time: number, now: number): number | undefined =>
 const retryAfter = (value: string | null, now: number) => {
   if (!value) return undefined;
   if (/^\d+$/.test(value)) return future(now + Number(value) * 1000, now);
-  return /^[A-Za-z]{3}, /.test(value)
-    ? future(Date.parse(value), now)
-    : undefined;
+  const time = Date.parse(value);
+  return new Date(time).toUTCString() === value ? future(time, now) : undefined;
 };
 
 const anthropicReset = (value: string | null, now: number) =>
@@ -54,8 +53,8 @@ const capture = (
   api: Api,
   status: number,
   get: (name: string) => string | null,
+  now: number,
 ): Evidence => {
-  const now = Date.now();
   const retryAt = retryAfter(get('retry-after'), now);
   const prefix = 'anthropic-ratelimit-unified-';
   const planRejected =
@@ -116,20 +115,8 @@ const classify = (evidence: Evidence | undefined, error: unknown): Failure => {
   )?.[1];
   const status =
     evidence && evidence.status >= 400 ? evidence.status : Number(textStatus);
-  const retryAt = evidence?.retryAt;
-  if (evidence?.planRejected) {
-    const { planReset, modelReset, sharedWindow } = evidence;
-    return {
-      kind: 'quota',
-      shared: sharedWindow,
-      retryAt:
-        Math.max(planReset ?? 0, modelReset ? 0 : (retryAt ?? 0)) || undefined,
-      // Keep the longer model-specific deadline without extending the group hold.
-      ...(modelReset
-        ? { modelRetryAt: Math.max(modelReset, retryAt ?? 0) }
-        : {}),
-    };
-  }
+  const retryAt =
+    evidence && evidence.status >= 400 ? evidence.retryAt : undefined;
   if (
     status === 401 ||
     status === 403 ||
@@ -146,7 +133,20 @@ const classify = (evidence: Evidence | undefined, error: unknown): Failure => {
       message,
     )
   )
-    return { kind: 'billing', shared: true };
+    return { kind: 'billing', shared: true, retryAt };
+  if (evidence?.planRejected) {
+    const { planReset, modelReset, sharedWindow } = evidence;
+    return {
+      kind: 'quota',
+      shared: sharedWindow,
+      retryAt:
+        Math.max(planReset ?? 0, modelReset ? 0 : (retryAt ?? 0)) || undefined,
+      // Keep the longer model-specific deadline without extending the group hold.
+      ...(modelReset
+        ? { modelRetryAt: Math.max(modelReset, retryAt ?? 0) }
+        : {}),
+    };
+  }
   if (
     status === 429 &&
     /"(?:code|type)"\s*:\s*"(?:subscription_sharing_usage_limit_exceeded|subscription_sharing_workplace_individual_usage_limit_exceeded)"/.test(
@@ -168,6 +168,7 @@ const classify = (evidence: Evidence | undefined, error: unknown): Failure => {
 export const observeDelegateFailure = (
   api: Api,
   options: SimpleStreamOptions,
+  now = Date.now,
 ) => {
   let evidence: Evidence | undefined;
   return {
@@ -181,6 +182,7 @@ export const observeDelegateFailure = (
             Object.entries(response.headers).find(
               ([header]) => header.toLowerCase() === name,
             )?.[1] ?? null,
+          now(),
         );
         return options.onResponse?.(response, model);
       },
@@ -188,12 +190,16 @@ export const observeDelegateFailure = (
       ...(fetchCapable(api)
         ? {
             fetch: async (resource, init) => {
+              evidence = undefined;
               const response = await (options.fetch ?? globalThis.fetch)(
                 resource,
                 init,
               );
-              evidence = capture(api, response.status, (name) =>
-                response.headers.get(name),
+              evidence = capture(
+                api,
+                response.status,
+                (name) => response.headers.get(name),
+                now(),
               );
               return response;
             },
@@ -215,7 +221,9 @@ const quotaGroupFor = (config: RouterConfig, model: string) => {
 
 export const describeHold = (hold: Hold): string => {
   if (hold.kind === 'billing')
-    return 'billing blocked; reload after resolving it';
+    return hold.resetKnown
+      ? `billing blocked until ${new Date(hold.until).toISOString()}`
+      : 'billing blocked; reload after resolving it';
   const time = new Date(hold.until).toISOString();
   if (hold.kind === 'capacity') return `cooling down until ${time}`;
   return hold.resetKnown
@@ -245,6 +253,7 @@ export const createProviderHolds = (now = Date.now) => {
     return hold;
   };
   return {
+    now,
     lookup: (config: RouterConfig, ref: string) => {
       const group = quotaGroupFor(config, ref);
       return later(
@@ -252,10 +261,12 @@ export const createProviderHolds = (now = Date.now) => {
         group ? active(groupKey(group)) : undefined,
       );
     },
-    success: (ref: string, startedAt: number) => {
-      const key = modelKey(ref);
-      const hold = holds.get(key);
-      if (hold && hold.until <= startedAt) holds.delete(key);
+    success: (ref: string, startedAt: number, config?: RouterConfig) => {
+      const group = config && quotaGroupFor(config, ref);
+      for (const key of [modelKey(ref), ...(group ? [groupKey(group)] : [])]) {
+        const hold = holds.get(key);
+        if (hold && hold.until <= startedAt) holds.delete(key);
+      }
     },
     record: (config: RouterConfig, ref: string, failure: Failure) => {
       const { kind } = failure;
@@ -268,15 +279,18 @@ export const createProviderHolds = (now = Date.now) => {
       const running = holds.get(key);
       const time = now();
       const streak =
-        kind === 'capacity' && running?.kind === kind
+        kind !== 'billing' && running?.kind === kind
           ? Math.min(running.streak + Number(running.until <= time), 5)
           : 1;
-      const retryAt = 'retryAt' in failure ? failure.retryAt : undefined;
+      const retryAt =
+        'retryAt' in failure && failure.retryAt !== undefined
+          ? future(failure.retryAt, time)
+          : undefined;
       const delay =
         kind === 'capacity'
           ? Math.min(15_000 * 2 ** (streak - 1), 3 * MINUTE)
-          : 15 * MINUTE;
-      const until = kind === 'billing' ? Infinity : (retryAt ?? time + delay);
+          : Math.min(15 * MINUTE * 2 ** (streak - 1), 120 * MINUTE);
+      const until = retryAt ?? (kind === 'billing' ? Infinity : time + delay);
       const hold = write(
         key,
         {
@@ -289,8 +303,10 @@ export const createProviderHolds = (now = Date.now) => {
         time,
       );
       const modelRetryAt =
-        'modelRetryAt' in failure ? failure.modelRetryAt : undefined;
-      if (modelRetryAt !== undefined && modelRetryAt > time)
+        'modelRetryAt' in failure && failure.modelRetryAt !== undefined
+          ? future(failure.modelRetryAt, time)
+          : undefined;
+      if (modelRetryAt !== undefined)
         write(
           modelKey(ref),
           { scope: ref, kind, until: modelRetryAt, resetKnown: true, streak },

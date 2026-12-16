@@ -66,6 +66,7 @@ export type GenerationOutcome =
     };
 
 interface AttemptState {
+  modelMismatch: boolean;
   contentReceived: boolean;
   usageReceived: boolean;
   terminalReceived: boolean;
@@ -189,6 +190,36 @@ const updateDecisionForTarget = (
     decision.reasonCode = 'fallback';
 };
 
+// A response ID is display evidence only. It must never become a route or a
+// cache key, even if Pi also has that model in its catalog.
+const registeredResponseId = (
+  message: AssistantMessage,
+  target: Model<Api>,
+  registry: GenerationRegistry,
+): string | undefined => {
+  const id = message.responseModel;
+  if (
+    message.provider !== target.provider ||
+    typeof id !== 'string' ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$/.test(id)
+  )
+    return undefined;
+  if (id === target.id) return target.id;
+  try {
+    const registered = registry.find(target.provider, id);
+    return registered?.provider === target.provider && registered.id === id
+      ? registered.id
+      : undefined;
+  } catch {
+    // A lookup for attribution cannot turn a completed response into a retry.
+    return undefined;
+  }
+};
+
+const responseDiffers = (message: AssistantMessage) =>
+  message.responseModel !== undefined &&
+  message.responseModel !== message.model;
+
 const processAttemptEvent = (
   attempt: DelegateAttemptInput,
   state: AttemptState,
@@ -203,8 +234,12 @@ const processAttemptEvent = (
 
   if (event.type === 'done' || event.type === 'error') {
     state.usageReceived = true;
-    const usage =
-      event.type === 'done' ? event.message.usage : event.error.usage;
+    const message = event.type === 'done' ? event.message : event.error;
+    state.modelMismatch =
+      message.provider !== target.provider ||
+      message.model !== target.modelId ||
+      responseDiffers(message);
+    const { usage } = message;
     const cost = estimateCost(state, usage, targetModel);
     if (cost !== undefined) input.onCost(cost);
     updateDecisionForTarget(
@@ -233,16 +268,26 @@ const processAttemptEvent = (
       reportedCostUsd: state.reportedCostUsd,
     });
     if (decision.generation) {
-      decision.generation.delegatedThinking = attempt.thinking;
-      const reported =
-        event.type === 'done'
-          ? event.message.thinkingLevel
-          : event.error.thinkingLevel;
-      if (isThinkingLevel(reported))
-        decision.generation.messageThinking = reported;
+      const reported = registeredResponseId(
+        message,
+        targetModel,
+        input.registry,
+      );
+      if (reported !== undefined) decision.generation.reportedModel = reported;
+      if (state.modelMismatch) decision.generation.modelMismatch = true;
+      else {
+        decision.generation.delegatedThinking = attempt.thinking;
+        if (isThinkingLevel(message.thinkingLevel))
+          decision.generation.messageThinking = message.thinkingLevel;
+      }
       if (decision.generation.reportedCostUsd !== undefined)
         decision.generation.costSource = 'pi-usage-estimate';
-      if (event.type === 'error') decision.generation.shadow = undefined;
+      if (
+        event.type === 'error' ||
+        state.modelMismatch ||
+        (request.priorAssistant && responseDiffers(request.priorAssistant))
+      )
+        decision.generation.shadow = undefined;
     }
   }
 
@@ -311,6 +356,8 @@ const errorMessageOf = (event: AssistantMessageEvent): string | undefined =>
     : undefined;
 
 const isContentEvent = (event: AssistantMessageEvent): boolean =>
+  event.type === 'text_end' ||
+  event.type === 'thinking_end' ||
   event.type === 'text_delta' ||
   event.type === 'thinking_delta' ||
   event.type === 'toolcall_delta' ||
@@ -355,6 +402,7 @@ const runDelegateAttempt = async (
   attempt: DelegateAttemptInput,
 ): Promise<DelegateAttemptOutcome> => {
   const state: AttemptState = {
+    modelMismatch: false,
     contentReceived: false,
     usageReceived: false,
     terminalReceived: false,
@@ -364,8 +412,12 @@ const runDelegateAttempt = async (
   };
   const pendingEvents: AssistantMessageEvent[] = [];
   const { input, targetModel, modelRef, options } = attempt;
-  const evidence = observeDelegateFailure(targetModel.api, options);
-  const startedAt = Date.now();
+  const evidence = observeDelegateFailure(
+    targetModel.api,
+    options,
+    input.holds.now,
+  );
+  const startedAt = input.holds.now();
   const failure = (error: unknown) => {
     const classified = evidence.classify(error);
     const hold = input.holds.record(input.request.config, modelRef, classified);
@@ -405,12 +457,19 @@ const runDelegateAttempt = async (
             },
           };
         }
-      } else input.holds.success(modelRef, startedAt);
+      } else if (!state.modelMismatch && !options.signal?.aborted)
+        input.holds.success(modelRef, startedAt, input.request.config);
     }
     return { status: 'terminal', state };
   } catch (error) {
-    if (input.options?.signal?.aborted || state.generationAborted)
+    if (
+      options.signal?.aborted ||
+      state.generationAborted ||
+      (error instanceof Error && error.name === 'AbortError')
+    ) {
+      state.generationAborted = true;
       return { status: 'stop', state, error };
+    }
     const { hold, requestError } = failure(error);
     const reported = hold
       ? new Error(`Model ${hold.scope}: ${describeHold(hold)}.`)
