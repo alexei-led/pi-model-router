@@ -35,6 +35,26 @@ describe('modelChangeNotice', () => {
     );
   });
 
+  it('does not present either mismatched delegation as a known model/effort pair', () => {
+    const generation = {
+      transition: 'initial' as const,
+      contextTruncated: false,
+      attempts: 1,
+      inputTokens: 10,
+      outputTokens: 2,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      modelMismatch: true,
+      reportedModel: 'PRIVATE-id',
+    };
+    expect(modelChangeNotice(decision({ generation }), opus())).toContain(
+      'delegated anthropic/claude-sonnet-5-5 · effort unknown · model mismatch → Opus 5.5 · high',
+    );
+    expect(modelChangeNotice(decision(), opus({ generation }))).toContain(
+      'Sonnet 5.5 · medium → delegated anthropic/claude-opus-5-5 · effort unknown · model mismatch',
+    );
+  });
+
   it('names a downward change', () => {
     expect(modelChangeNotice(opus(), decision())).toBe(
       'Model changed: Opus 5.5 · high → Sonnet 5.5 · medium · ↓ cheaper',

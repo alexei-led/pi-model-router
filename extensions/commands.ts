@@ -36,7 +36,7 @@ import {
   formatThinkingSummary,
 } from './ui';
 import { diagnosticLines, engineLine, runtimeView } from './ui/diagnostics';
-import { clock, count, modelName, tierMeter, usd } from './ui/format';
+import { clock, count, decisionLabel, tierMeter, usd } from './ui/format';
 import { decisionReason, thinkingSet, thinkingUnchanged } from './ui/notices';
 import { ROUTER_OUTPUT_ENTRY } from './ui/output';
 
@@ -193,7 +193,7 @@ export const registerCommands = (
       `Profile ${profile ?? 'none'} · available: ${profileNames(config).join(', ')}`,
       ...(last && state.routerEnabled
         ? [
-            `${tierMeter(last.tier)} ${modelName(last.targetModelId)} · ${last.thinking}${last.activity ? `  ${last.activity}` : ''}  ${decisionReason(last)}`,
+            `${tierMeter(last.tier)} ${decisionLabel(last)}${last.activity ? `  ${last.activity}` : ''}  ${decisionReason(last)}`,
           ]
         : []),
       `${modeLine()} · activity routing: ${config.activityRouting ?? 'on'} · preset ${preset} · ${engineLine(runtimeView(state))}`,

@@ -10,6 +10,7 @@ import { ratingLine } from './diagnostics';
 import {
   count,
   latency,
+  mismatchedDelegation,
   modelName,
   percent,
   replies,
@@ -25,10 +26,13 @@ import { controlLabel, PROMPT_CONTROL_LABELS } from './notices';
 export const routeLabel = (route: RouterUIRoute, detailed = false): string =>
   `${detailed ? `${route.provider}/${route.model}` : modelName(route.model)} · ${route.modelMismatch ? 'mismatch' : route.thinking}`;
 
-export const formatRoute = (route: RouterUIRoute | undefined): string =>
-  route
-    ? `${tierMeter(route.tier)} ${route.tier} · ${route.provider}/${route.model} · effort ${route.modelMismatch ? 'unknown (mismatch)' : route.thinking}${route.activity ? ` · activity ${route.activity}` : route.routeCell ? ` · availability cell ${route.routeCell}` : ''}`
-    : 'unknown / no observed generation';
+export const formatRoute = (route: RouterUIRoute | undefined): string => {
+  if (!route) return 'unknown / no observed generation';
+  const label = route.modelMismatch
+    ? mismatchedDelegation(route.provider, route.model)
+    : `${route.provider}/${route.model} · effort ${route.thinking}`;
+  return `${tierMeter(route.tier)} ${route.tier} · ${label}${route.activity ? ` · activity ${route.activity}` : route.routeCell ? ` · availability cell ${route.routeCell}` : ''}`;
+};
 
 export const activityLabel = (
   route: Pick<RouterUIRoute, 'activity' | 'routeCell'>,
@@ -320,10 +324,16 @@ const ordinaryRouteReason = (snapshot: RouterUISnapshot): string => {
     return `Recommended ${formatRoute(snapshot.advised)} · held: ${usd(switchCost.switchUsd)} vs ${usd(switchCost.stayUsd)} over ${switchCost.horizonRequests} requests`;
   if (switchCost?.reason === 'strong-advice')
     return `Strong advice accepted · ${usd(switchCost.switchUsd)} vs ${usd(switchCost.stayUsd)} estimated`;
-  if (switchCost?.reason === 'effort-cache-shared')
-    return 'Effort changed · same model, cache-compatible';
-  if (switchCost?.reason === 'effort-cache-unknown')
-    return 'Effort changed · same model, cache behavior unknown';
+  if (
+    switchCost?.reason === 'effort-cache-shared' ||
+    switchCost?.reason === 'effort-cache-unknown'
+  ) {
+    if (snapshot.actual?.modelMismatch)
+      return 'Model mismatch · effort unknown';
+    return switchCost.reason === 'effort-cache-shared'
+      ? 'Effort changed · same model, cache-compatible'
+      : 'Effort changed · same model, cache behavior unknown';
+  }
   if (switchCost?.reason === 'within-policy')
     return `Model switch accepted · ${usd(switchCost.switchUsd)} estimated over ${switchCost.horizonRequests} requests`;
   if (switchCost?.reason === 'cost-unknown')
@@ -381,7 +391,7 @@ export const budgetLines = (snapshot: RouterUISnapshot): string[] => {
   ];
 };
 
-const retainedGenerations = (
+export const retainedGenerations = (
   history: readonly RouterUIHistoryEntry[],
 ): RouterUIHistoryEntry[] =>
   history.slice(-50).filter((entry) => !entry.reviewOnly);
@@ -574,7 +584,7 @@ export const usageSummary = (snapshot: RouterUISnapshot): string[] => {
       ? [
           '',
           `Same tokens on ${modelName(comparison.model)}: ${usd(comparison.yourUsd)} vs ${usd(comparison.routedUsd)} routed`,
-          `${signedUsd(comparison.routedUsd - comparison.yourUsd, comparison.yourUsd)} · estimate over ${replies(comparison.replies)}`,
+          `${signedUsd(comparison.routedUsd - comparison.yourUsd, comparison.yourUsd)} · estimate over ${comparison.replies}/${retained.length} retained decisions (matched single-attempt replies)`,
         ]
       : []),
     'Catalog prices, not a bill. Advice excluded.',

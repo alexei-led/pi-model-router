@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { registerCommands } from './commands';
 import { normalizeConfig } from './config';
 import { aggregateDecisions } from './observability/stats';
+import { createProviderHolds } from './provider-failover';
 import { model, required } from './test/fixtures';
 import type {
   RouterConfig,
@@ -308,6 +309,38 @@ describe('/router surface', () => {
 });
 
 describe('/router status', () => {
+  it.each(['status', 'log', 'decisions'])(
+    'labels the delegated target but withholds mismatched effort in %s',
+    async (command) => {
+      const s = setup();
+      const mismatch: RoutingDecision = {
+        ...decision,
+        thinking: 'xhigh',
+        generation: {
+          transition: 'initial',
+          contextTruncated: false,
+          attempts: 1,
+          inputTokens: 10,
+          outputTokens: 2,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          modelMismatch: true,
+          reportedModel: 'PRIVATE-id',
+          delegatedThinking: 'xhigh',
+          messageThinking: 'max',
+        },
+      };
+      s.state.lastDecision = mismatch;
+      s.state.debugHistory = [mismatch];
+      await s.run(command);
+      const [text] = s.lastNotice();
+      expect(text).toContain(
+        'delegated openai/gpt-4o-mini · effort unknown · model mismatch',
+      );
+      expect(text).not.toMatch(/PRIVATE|xhigh|max/);
+    },
+  );
+
   it('summarizes profile, pin, thinking, cost, Jev and the last decision', async () => {
     const { run, lastNotice, state } = setup((s) => {
       s.currentConfig.maxSessionBudget = 10;
@@ -828,6 +861,27 @@ describe('runtime commands', () => {
       'info',
     ]);
     expect(JSON.stringify(s.ctx.ui.notify.mock.calls)).not.toContain('PRIVATE');
+  });
+
+  it('distinguishes held models from shared quota and unverified scopes', async () => {
+    const s = setup();
+    const config = s.state.currentConfig;
+    config.models = {
+      alias: { model: 'openai/gpt-4o', quotaGroup: 'PRIVATE-plan' },
+    };
+    const holds = createProviderHolds(() => 1000);
+    holds.record(config, 'alias', { kind: 'capacity' });
+    holds.record(config, 'openai/gpt-4o-mini', { kind: 'capacity' });
+    holds.record(config, 'alias', { kind: 'billing', shared: true });
+    holds.record(config, 'PRIVATE-unknown-alias', { kind: 'capacity' });
+    holds.record(config, 'test/PRIVATE\ncontrol', { kind: 'capacity' });
+    s.state.activeHolds = holds.activeHolds();
+    await s.run('holds');
+    const [text] = s.lastNotice();
+    expect(text).toContain('openai/gpt-4o · capacity · cooling down');
+    expect(text).toContain('openai/gpt-4o-mini · capacity · cooling down');
+    expect(text).toContain('Shared quota · billing · billing blocked');
+    expect(text).not.toMatch(/PRIVATE|alias/);
   });
 
   it('does not persist transient TUI output, including holds without group names or a finite reset', async () => {

@@ -284,7 +284,9 @@ export const createProviderHolds = (now = Date.now) => {
           ? future(failure.retryAt, time)
           : undefined;
       // Keep private group names in the map keys, never in diagnostics or errors.
-      const scope = groups.length ? 'Shared quota' : model;
+      const scope = groups.length
+        ? ({ scopeType: 'shared', scope: 'Shared quota' } as const)
+        : ({ scopeType: 'model', scope: model } as const);
       let hold: RouterHold | undefined;
       for (const key of groups.length
         ? groups.map(groupKey)
@@ -303,7 +305,13 @@ export const createProviderHolds = (now = Date.now) => {
           hold,
           write(
             key,
-            { scope, kind, until, resetKnown: retryAt !== undefined, streak },
+            {
+              ...scope,
+              kind,
+              until,
+              resetKnown: retryAt !== undefined,
+              streak,
+            },
             time,
           ),
         );
@@ -316,6 +324,7 @@ export const createProviderHolds = (now = Date.now) => {
         write(
           modelKey(model),
           {
+            scopeType: 'model',
             scope: model,
             kind,
             until: modelRetryAt,

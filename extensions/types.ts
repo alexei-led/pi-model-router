@@ -903,7 +903,7 @@ export interface RouterUIComparison {
   model: string;
   yourUsd: number;
   routedUsd: number;
-  /** Replies with both tokens and a known routed cost. */
+  /** Matched single-attempt replies priced on both sides. */
   replies: number;
 }
 export type RouterUIDiagnostic =
@@ -947,6 +947,8 @@ export interface RouterUIPendingControls {
 }
 /** Runtime only; the deadline can be infinite for an unresolved billing block. */
 export interface RouterHold {
+  /** Untagged scopes are not trusted model identities for display. */
+  scopeType?: 'model' | 'shared';
   scope: string;
   kind: 'capacity' | 'quota' | 'billing';
   until: number;

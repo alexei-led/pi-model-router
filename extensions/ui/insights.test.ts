@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { normalizeConfig } from '../config';
 import type { HorizonPrice } from '../economics/horizon';
 import type { EngineSnapshot } from '../engine/snapshot';
+import { createProviderHolds } from '../provider-failover';
 import { model, required } from '../test/fixtures';
 import type { RouterUIRuntimeState, RoutingDecision } from '../types';
 import { diagnosticLines, runtimeView } from './diagnostics';
@@ -164,6 +165,22 @@ describe('runtime insights', () => {
         snapshot({ ...state, currentModelRegistry: undefined }),
       ).join('\n'),
     ).toContain('unknown (no registry)');
+  });
+
+  it('names only model-specific holds in Settings, including a separate model reset on a shared hold', () => {
+    const state = stateFor();
+    const holds = createProviderHolds(() => 1000);
+    holds.record(state.currentConfig, 'alt', {
+      kind: 'quota',
+      shared: true,
+      modelRetryAt: 2000,
+    });
+    const view = snapshot({ ...state, activeHolds: holds.activeHolds() });
+    const text = settingsLines(view).join('\n');
+    expect(text).toContain('Shared quota · quota · reset unknown');
+    expect(text).toContain('test/alt · quota · plan limit until');
+    expect(JSON.stringify(view.runtime)).not.toContain('PRIVATE');
+    expect(text).not.toContain('PRIVATE');
   });
 
   it('uses the active source and effective policy, without revealing quota membership', () => {

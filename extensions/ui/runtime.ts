@@ -4,6 +4,7 @@ import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import { DEFAULT_MODES, normalizeAdvisorConfig } from '../config';
 import { isThinkingLevel, parseCanonicalModelRef } from '../domain';
 import { repriceTokens } from '../economics';
+import { isCost } from '../economics/tariff';
 import { effectivePolicy, modeBypassFor, modeForProfile } from '../modes';
 import {
   availableRoutePairs,
@@ -44,6 +45,8 @@ import {
 } from '../types';
 import { validateRouterUIControls } from './controls';
 import { diagnosticLines, runtimeView } from './diagnostics';
+import { hasModelMismatch } from './format';
+import { retainedGenerations } from './presentation';
 import { routePreferences } from './preview';
 
 const thinkingFields = {
@@ -102,8 +105,7 @@ const routeOf = (decision: RoutingDecision): RouterUIRoute => ({
   tier: decision.tier,
   provider: decision.targetProvider,
   model: decision.targetModelId,
-  modelMismatch: decision.generation?.modelMismatch,
-  reportedModel: decision.generation?.reportedModel,
+  modelMismatch: hasModelMismatch(decision),
   thinking: decision.thinking,
 });
 const recommendationOf = (
@@ -121,14 +123,15 @@ const recommendationOf = (
 };
 const historyOf = (decision: RoutingDecision): RouterUIHistoryEntry => {
   const metrics = decision.classification;
+  const actual =
+    !decision.reviewOnly && decision.generation ? routeOf(decision) : undefined;
+  const effort =
+    actual && !actual.modelMismatch ? decision.generation : undefined;
   return {
     reason: decision.reasonCode,
     failed: decision.isGenerationFailed,
     reviewOnly: decision.reviewOnly,
-    actual:
-      !decision.reviewOnly && decision.generation
-        ? routeOf(decision)
-        : undefined,
+    actual,
     proposed: recommendationOf(decision),
     switchCost: decision.switchCost,
     advice:
@@ -162,8 +165,8 @@ const historyOf = (decision: RoutingDecision): RouterUIHistoryEntry => {
     reuse: decision.reuse,
     generationCostUsd: decision.generation?.reportedCostUsd,
     generationAttempts: decision.generation?.attempts,
-    delegatedThinking: decision.generation?.delegatedThinking,
-    messageThinking: decision.generation?.messageThinking,
+    delegatedThinking: effort?.delegatedThinking,
+    messageThinking: effort?.messageThinking,
     costSource: decision.generation?.costSource,
     inputTokens: decision.generation?.inputTokens,
     outputTokens: decision.generation?.outputTokens,
@@ -209,8 +212,8 @@ const lifecycleOf = (
 
 /**
  * The retained replies' token counters priced on the model selected before the
- * router. Only replies with both tokens and a known routed cost count, so both
- * sides of the comparison cover the same replies.
+ * router. Pi costs span all attempts but counters describe only the last one.
+ * Admit a reply to both totals together or to neither.
  */
 const comparisonOf = (
   state: RouterUIRuntimeState,
@@ -226,14 +229,17 @@ const comparisonOf = (
     return undefined;
   }
   const model = state.currentModelRegistry.find(provider, modelId);
-  if (!model) return undefined;
+  if (model?.provider !== provider || model.id !== modelId) return undefined;
   let yourUsd = 0;
   let routedUsd = 0;
   let covered = 0;
-  for (const entry of history.slice(-50)) {
+  for (const entry of retainedGenerations(history)) {
     if (
-      entry.reviewOnly ||
-      entry.generationCostUsd === undefined ||
+      entry.failed ||
+      !entry.actual ||
+      entry.actual.modelMismatch ||
+      entry.generationAttempts !== 1 ||
+      !isCost(entry.generationCostUsd) ||
       entry.inputTokens === undefined ||
       entry.outputTokens === undefined ||
       entry.cacheReadTokens === undefined ||
@@ -1216,7 +1222,12 @@ export const createRouterUIRuntime = (
         actual = routeOf(event.decision);
         lifecycle = lifecycleOf(event.decision, true);
       } else if (event.stage === 'complete' && event.decision) {
-        actual = event.decision.generation ? routeOf(event.decision) : actual;
+        // Only the live completion carries a provider-validated response ID.
+        if (event.decision.generation)
+          actual = {
+            ...routeOf(event.decision),
+            reportedModel: event.decision.generation.reportedModel,
+          };
         lifecycle = lifecycleOf(event.decision, false);
       } else if (event.stage === 'cancelled') lifecycle = 'cancelled';
       else if (event.stage === 'failed') {

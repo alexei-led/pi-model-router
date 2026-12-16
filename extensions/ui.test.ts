@@ -80,6 +80,44 @@ describe('ui.ts', () => {
     });
     expect(truncated).toContain('context truncated');
     expect(truncated).toContain('same-token comparison unavailable');
+    const retried = formatGenerationDetail({
+      ...decision,
+      generation: { ...generation, attempts: 2, reportedCostUsd: 3 },
+    });
+    expect(retried).toContain('last attempt: input=200');
+    expect(retried).toContain('cost $3.0000 (catalog, all attempts)');
+    expect(retried).toContain('same-token comparison unavailable');
+  });
+
+  it('ignores stale effort and shadow data when the response ID differs even without a mismatch flag', () => {
+    const text = formatDecision({
+      ...decision,
+      thinking: 'xhigh',
+      generation: {
+        transition: 'model-switch',
+        contextTruncated: false,
+        attempts: 1,
+        inputTokens: 10,
+        outputTokens: 2,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reportedModel: 'PRIVATE-id',
+        reportedCostUsd: 1,
+        shadow: {
+          previousModel: 'PRIVATE/old',
+          stayAllReadUsd: 1,
+          stayAllNewUsd: 2,
+          switchAllReadUsd: 1,
+          switchAllNewUsd: 2,
+        },
+      },
+    });
+    expect(text).toContain(
+      'delegated test/model · effort unknown · model mismatch',
+    );
+    expect(text).toContain('cost $1.0000 (catalog)');
+    expect(text).toContain('same-token comparison unavailable');
+    expect(text).not.toMatch(/xhigh|PRIVATE/);
   });
 
   it('formats only fixed local decision metadata', () => {
@@ -288,6 +326,15 @@ describe('ui.ts lifecycle strip', () => {
       });
     },
   );
+
+  it('marks ambiguous generations on the strip without the effort or response ID', () => {
+    const text = footer({
+      lifecycle: 'idle',
+      actual: { ...sonnet, modelMismatch: true, reportedModel: 'PRIVATE-id' },
+    });
+    expect(text).toContain('! ▂▄▆ Sonnet 5.5 · mismatch');
+    expect(text).not.toMatch(/PRIVATE|medium/);
+  });
 
   it('never grows the footer past 40 columns on a wide terminal', () => {
     withColumns(200, () => {

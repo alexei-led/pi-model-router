@@ -1,4 +1,4 @@
-import type { RouterTier } from '../types';
+import type { RouterTier, RoutingDecision } from '../types';
 
 /** Display order for tiers, cheapest first. `ROUTER_TIERS` stays high-first for routing. */
 export const TIER_DISPLAY_ORDER = ['micro', 'low', 'medium', 'high'] as const;
@@ -42,6 +42,30 @@ export const modelName = (id: string): string => {
     .split('-')
     .map((word) => BRANDS[word.toLowerCase()] ?? capitalize(word))
     .join(' ');
+};
+
+/** Retained decisions keep the mismatch flag, not the response ID. */
+export const hasModelMismatch = ({
+  generation,
+  targetModelId,
+}: RoutingDecision): boolean =>
+  generation?.modelMismatch === true ||
+  (generation?.reportedModel !== undefined &&
+    generation.reportedModel !== targetModelId);
+
+export const mismatchedDelegation = (provider: string, model: string): string =>
+  `delegated ${provider}/${model} · effort unknown · model mismatch`;
+
+export const decisionLabel = (
+  decision: RoutingDecision,
+  detailed = false,
+): string => {
+  const { targetProvider, targetModelId, thinking } = decision;
+  if (hasModelMismatch(decision))
+    return mismatchedDelegation(targetProvider, targetModelId);
+  return detailed
+    ? `${targetProvider}/${targetModelId} [${thinking}]`
+    : `${modelName(targetModelId)} · ${thinking}`;
 };
 
 const isMoney = (value: number | undefined): value is number =>
