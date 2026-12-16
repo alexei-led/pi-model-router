@@ -23,6 +23,7 @@ import type {
   RouterPinByProfile,
   RouterThinkingByProfile,
   RoutingDecision,
+  RoutingEngine,
 } from './types';
 import { ROUTER_TIERS } from './types';
 import { openRouterInspector, updateRouterUIStrip } from './ui';
@@ -49,10 +50,11 @@ const routerExtension = (pi: ExtensionAPI) => {
   let widgetEnabled = true;
   let lastRegisteredModels = '';
   let disposeProvider: (() => void) | undefined;
-  let clearProviderReviews: (() => void) | undefined;
   const pinnedTierByProfile: RouterPinByProfile = {};
   const thinkingByProfile: RouterThinkingByProfile = {};
   let modeOverride: RouterMode | undefined;
+  let engineOverride: RoutingEngine | undefined;
+  let resetProviderLearning: (() => void) | undefined;
   let debugHistory: RoutingDecision[] = [];
   let lastNonRouterModel: string | undefined;
   let accumulatedCost = 0;
@@ -79,12 +81,6 @@ const routerExtension = (pi: ExtensionAPI) => {
     },
     get ownerSignal() {
       return ownerController.signal;
-    },
-    get clearProviderReviews() {
-      return clearProviderReviews;
-    },
-    set clearProviderReviews(value: (() => void) | undefined) {
-      clearProviderReviews = value;
     },
     get disposeProvider() {
       return disposeProvider;
@@ -120,7 +116,7 @@ const routerExtension = (pi: ExtensionAPI) => {
       return routerEnabled;
     },
     set routerEnabled(value: boolean) {
-      if (routerEnabled && !value) clearProviderReviews?.();
+      if (routerEnabled && !value) resetProviderLearning?.();
       routerEnabled = value;
     },
     get lastDecision() {
@@ -131,6 +127,19 @@ const routerExtension = (pi: ExtensionAPI) => {
     },
     thinkingByProfile,
     pinnedTierByProfile,
+    get resetProviderLearning() {
+      return resetProviderLearning;
+    },
+    set resetProviderLearning(value: (() => void) | undefined) {
+      resetProviderLearning = value;
+    },
+    get engineOverride() {
+      return engineOverride;
+    },
+    set engineOverride(value: RoutingEngine | undefined) {
+      if (value !== engineOverride) resetProviderLearning?.();
+      engineOverride = value;
+    },
     get modeOverride() {
       return modeOverride;
     },
@@ -445,6 +454,7 @@ const routerExtension = (pi: ExtensionAPI) => {
     widgetEnabled = true;
     // Owner-fenced restore below is the only way an override returns.
     modeOverride = undefined;
+    engineOverride = undefined;
     debugHistory = [];
     accumulatedCost = 0;
     lastNonRouterModel =
@@ -584,6 +594,9 @@ const routerExtension = (pi: ExtensionAPI) => {
   pi.on('message_end', async (event, ctx) => {
     if (event.message.role === 'user' && routerUI.hasPending())
       await activatePendingAtUserBoundary(ctx);
+  });
+  pi.on('session_compact', (_event, ctx) => {
+    if (ownsContext(ctx)) resetProviderLearning?.();
   });
   pi.on('session_tree', (_event, ctx) => {
     if (!ownsContext(ctx)) return;

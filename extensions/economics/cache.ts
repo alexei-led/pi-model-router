@@ -288,12 +288,13 @@ export const createCacheTracker = () => {
       target: CacheTarget,
       prefixTokens: number,
       projection?: CacheProjection,
+      atMs = nowMs,
     ) =>
       estimateEntry(
         cachePolicy(target),
         active === ticket ? entries.get(cacheScope(target)) : undefined,
         prefixTokens,
-        nowMs,
+        atMs,
         request,
         projection,
       );

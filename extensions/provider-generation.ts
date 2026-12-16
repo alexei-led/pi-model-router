@@ -20,7 +20,7 @@ import {
 } from './provider-failover';
 import type { PreparedRouterRequest } from './provider-request';
 import type { ProviderTurnCache } from './provider-turns';
-import { currentPlanPairs, routeContextWindow } from './routing';
+import { currentPlanPairs, routeContextWindow, routeThinking } from './routing';
 import type { RouterRequestObservation } from './types';
 
 type GenerationRegistry = Pick<
@@ -332,7 +332,6 @@ const processAttemptEvent = (
       attempt.routedTargetLabel,
       attempt.thinking,
     );
-    rememberCompletedTurn(input, event);
   }
   if (state.contentReceived || state.terminalReceived) {
     for (const pending of pendingEvents.splice(0)) stream.push(pending);
@@ -369,7 +368,6 @@ const rememberCompletedTurn = (
     !input.request.toolContinuation &&
     // Keep initial advice unshifted: a same-turn replay applies the control to it once.
     !input.request.decision.promptControl &&
-    !input.request.decision.isFallback &&
     input.cache.hasAdvisedDecision(turn)
   )
     input.cache.rememberAdvisedDecision(
@@ -416,7 +414,9 @@ const runDelegateAttempt = async (
   const startedAt = input.holds.now();
   const failure = (error: unknown) => {
     const classified = evidence.classify(error);
-    const hold = input.holds.record(input.request.config, modelRef, classified);
+    const hold = input.request.current()
+      ? input.holds.record(input.request.config, modelRef, classified)
+      : undefined;
     if (hold) input.onHold(`${hold.scope}: ${describeHold(hold)}`);
     return { hold, requestError: classified.kind === 'request' };
   };
@@ -453,7 +453,7 @@ const runDelegateAttempt = async (
             },
           };
         }
-      } else if (!state.modelMismatch && !options.signal?.aborted)
+      } else if (!state.modelMismatch && input.request.current())
         input.holds.success(modelRef, startedAt, input.request.config);
     }
     return { status: 'terminal', state };
@@ -528,6 +528,7 @@ export const runGenerationAttempts = async (
     let success = false;
     let attempts = 0;
     let reportedCostUsd: number | undefined = 0;
+    let completedTarget: Model<Api> | undefined;
     let terminalEvent:
       | Extract<AssistantMessageEvent, { type: 'done' | 'error' }>
       | undefined;
@@ -537,7 +538,11 @@ export const runGenerationAttempts = async (
       const { provider, modelId } = parseCanonicalModelRef(modelRef);
       if (provider === 'router') continue;
       const targetModel = input.registry.find(provider, modelId);
-      if (!targetModel) {
+      if (
+        !targetModel ||
+        targetModel.provider !== provider ||
+        targetModel.id !== modelId
+      ) {
         lastError = new Error(`Routed model not found: ${provider}/${modelId}`);
         continue;
       }
@@ -601,7 +606,6 @@ export const runGenerationAttempts = async (
           ...delegationOptions,
           ...(delegatedReasoning ? { reasoning: delegatedReasoning } : {}),
         };
-        attempts += 1;
         input.onObservation({
           stage: 'generating',
           decision: {
@@ -613,10 +617,36 @@ export const runGenerationAttempts = async (
             isFallback: index > 0 || modelRef !== request.plan.config.model,
           },
         });
+        input.options?.signal?.throwIfAborted();
+        if (!request.current())
+          return failureOutcome(
+            new DOMException('Router request superseded', 'AbortError'),
+            false,
+            true,
+          );
+        // Synchronous host observers above may have invalidated the live target.
+        const live = input.registry.find(provider, modelId);
+        if (
+          !live ||
+          live.provider !== provider ||
+          live.id !== modelId ||
+          routeThinking(pair, () => live, request.imageAttached) !==
+            pair.thinking ||
+          routeContextWindow(
+            request.plan.config,
+            modelRef,
+            live.contextWindow,
+          ) < targetLimit ||
+          !request.admitAttempt(pair, live)
+        )
+          throw new Error(
+            'Generation attempt rejected by current route policy.',
+          );
+        attempts += 1;
         const attempt = await runDelegateAttempt({
           input,
           target: { provider, modelId },
-          targetModel,
+          targetModel: live,
           modelRef,
           index,
           routedTargetLabel,
@@ -650,6 +680,7 @@ export const runGenerationAttempts = async (
         }
         generationSucceeded = attempt.state.generationSucceeded;
         terminalEvent = attempt.state.terminalEvent;
+        completedTarget = live;
         success = true;
         break;
       } catch (error) {
@@ -681,6 +712,15 @@ export const runGenerationAttempts = async (
         true,
         generationAborted,
       );
+    if (
+      terminalEvent.type === 'done' &&
+      completedTarget &&
+      !input.options?.signal?.aborted &&
+      request.current()
+    ) {
+      rememberCompletedTurn(input, terminalEvent);
+      request.complete(completedTarget, terminalEvent.message);
+    } else if (generationSucceeded) request.discard();
     return {
       status: 'complete',
       generationSucceeded,

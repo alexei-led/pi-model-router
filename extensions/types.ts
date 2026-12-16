@@ -5,6 +5,7 @@ import type {
   Context,
 } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
+import type { EngineSnapshot } from './engine/snapshot';
 
 // Descending routing complexity; all tier iteration and ranking derives here.
 export const ROUTER_TIERS = ['high', 'medium', 'low', 'micro'] as const;
@@ -514,6 +515,8 @@ export interface PromptControl {
 }
 
 export interface RoutingDecision {
+  /** Runtime-only, omitted by the state allowlist. */
+  engine?: EngineSnapshot | undefined;
   /** Allowlisted diagnostic; saved decisions never authorize a prompt control. */
   promptControl?: PromptControl | undefined;
   /** Classifier terminal observation only; never an observed generation. */

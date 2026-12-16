@@ -1,0 +1,184 @@
+import type {
+  Api,
+  CacheRetention,
+  Context,
+  Model,
+} from '@earendil-works/pi-ai';
+import { responseModelDiffers } from './context';
+import { parseCanonicalModelRef } from './domain';
+import {
+  type PriceCandidate,
+  priceHorizon,
+  priceSwitch,
+} from './economics/horizon';
+import { autoRestriction } from './engine/candidates';
+import { relativeOutputScale, resolveCapability } from './evidence/capability';
+import { modelMetadata } from './model-metadata';
+import { effectivePolicy } from './modes';
+import type { ProviderHolds } from './provider-failover';
+import type { LearningTicket } from './provider-learning';
+import type {
+  RoutePair,
+  RouterActivity,
+  RouterConfig,
+  RouterMode,
+  RouterProfile,
+  RoutingEngine,
+} from './types';
+
+interface RequestFacts {
+  config: RouterConfig;
+  profile: RouterProfile;
+  context: Context;
+  contextTokens: number;
+  engine: RoutingEngine;
+  retention?: CacheRetention | undefined;
+  holds?: ProviderHolds | undefined;
+  find: (provider: string, id: string) => Model<Api> | undefined;
+  ticket: LearningTicket;
+}
+
+/** All assistant history matters, not just the last message. Never authorize a reported substitution. */
+const historyBoundary = (config: RouterConfig, context: Context) => {
+  const models = new Set<string>();
+  let isolated = false;
+  for (const message of context.messages) {
+    if (message.role !== 'assistant') continue;
+    const ref = `${message.provider}/${message.model}`;
+    models.add(ref);
+    if (responseModelDiffers(message))
+      models.add(`${message.provider}/${message.responseModel}`);
+  }
+  for (const ref of models)
+    if (modelMetadata(config, ref)?.requiresOwnHistory) isolated = true;
+  return (ref: string) =>
+    !models.size ||
+    (models.size === 1 && models.has(ref)) ||
+    (!isolated && !modelMetadata(config, ref)?.requiresOwnHistory);
+};
+
+/** Registry, metadata and clock adapter. No Model or raw metadata enters an engine snapshot. */
+export const createRequestEconomics = (input: RequestFacts) => {
+  const { config, profile, contextTokens, engine, retention, holds, ticket } =
+    input;
+  const now = holds?.now ?? Date.now;
+  const historyAllows = historyBoundary(config, input.context);
+  const previous = input.context.messages.findLast(
+    (entry) => entry.role === 'assistant',
+  );
+  const outputTokens =
+    ticket.incumbent?.outputTokens ??
+    (previous &&
+    !responseModelDiffers(previous) &&
+    previous.stopReason !== 'error' &&
+    previous.stopReason !== 'aborted'
+      ? previous.usage.output
+      : 0);
+  const find = (provider: string, id: string) => {
+    const model = input.find(provider, id);
+    return model?.provider === provider && model.id === id ? model : undefined;
+  };
+  const ratingFor = (pair: RoutePair, activity: RouterActivity | undefined) =>
+    resolveCapability({
+      model: pair.model,
+      thinking: pair.thinking,
+      activity,
+      metadata: modelMetadata(config, pair.model),
+      nowMs: now(),
+    });
+  const targetFor = (pair: RoutePair, model: Model<Api>) => {
+    const metadata = modelMetadata(config, pair.model);
+    return {
+      model,
+      thinking: pair.thinking,
+      retention,
+      cache: metadata?.cache,
+      effortCacheSharing: metadata?.effortCacheSharing,
+      billing: metadata?.billing,
+    };
+  };
+  const quote = (
+    pair: RoutePair,
+    mode: RouterMode,
+    activity?: RouterActivity,
+    options?: { live?: Model<Api> | undefined; compare?: boolean | undefined },
+  ) => {
+    const { provider, modelId } = parseCanonicalModelRef(pair.model);
+    const model = options?.live ?? find(provider, modelId);
+    if (!model) return;
+    const policy = effectivePolicy(config, mode, profile);
+    const workload = {
+      contextTokens,
+      outputTokens,
+      horizonRequests: policy.horizonRequests,
+      outputScale: 1,
+    };
+    const priceCandidate = (attempt: RoutePair, target: Model<Api>) => {
+      const facts = targetFor(attempt, target);
+      return {
+        ...facts,
+        reuse: ticket.estimate(facts, contextTokens, workload, now()),
+      };
+    };
+    const rating = ratingFor(pair, activity);
+    const incumbent = ticket.incumbent?.pair;
+    const currentRating = incumbent
+      ? ratingFor(incumbent, activity)
+      : undefined;
+    const proposed = {
+      ...priceCandidate(pair, model),
+      outputScale: relativeOutputScale(currentRating, rating),
+    };
+    let current: PriceCandidate | undefined;
+    if (options?.compare && incumbent) {
+      const ref = parseCanonicalModelRef(incumbent.model);
+      const previousModel = find(ref.provider, ref.modelId);
+      if (previousModel)
+        current = {
+          ...priceCandidate(incumbent, previousModel),
+          outputScale: 1,
+        };
+    }
+    const comparison =
+      current && priceSwitch(current, proposed, workload, policy.returnRule);
+    const price = comparison?.move ?? priceHorizon(proposed, workload);
+    const facts = {
+      billing: proposed.billing,
+      autoUse: structuredClone(modelMetadata(config, pair.model)?.autoUse),
+      quotaHeld: !!holds?.lookup(config, pair.model),
+      warm: proposed.reuse.readTokens > 0,
+      coldFirstUsd: price?.coldUsd,
+      horizonUpperUsd: comparison?.appliedSwitchUsd ?? price?.upperUsd,
+      horizonDeltaUsd:
+        comparison && comparison.appliedSwitchUsd - comparison.stay.upperUsd,
+      score: rating?.score,
+    };
+    return { price, comparison, rating, facts, proposed };
+  };
+  const admit = (
+    pair: RoutePair,
+    mode: RouterMode,
+    recovery: boolean,
+    live?: Model<Api>,
+    activity?: RouterActivity,
+  ) => {
+    if (
+      !(live ? historyBoundary(config, input.context) : historyAllows)(
+        pair.model,
+      ) ||
+      holds?.lookup(config, pair.model)
+    )
+      return false;
+    if (engine !== 'auto') return true;
+    const metadata = modelMetadata(config, pair.model);
+    const cap = profile.coldCreditCapUsd;
+    const facts =
+      metadata?.billing === 'credits' && cap !== undefined
+        ? quote(pair, mode, activity, { live })?.facts
+        : { autoUse: metadata?.autoUse, billing: metadata?.billing };
+    return !!facts && !autoRestriction(facts, mode, recovery, cap);
+  };
+  return { admit, quote, targetFor, find, now };
+};
+
+export type RequestEconomics = ReturnType<typeof createRequestEconomics>;

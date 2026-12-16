@@ -2,6 +2,7 @@ import { MAX_TURN_CACHE_ENTRIES } from './constants';
 import { isRouterActivity } from './domain';
 import type { EscalationState } from './escalation';
 import { createClassifierCircuit } from './privacy/classifier-circuit';
+import { createProviderLearning } from './provider-learning';
 import type {
   AdvisorConfig,
   ClassifierRequest,
@@ -76,6 +77,7 @@ export interface GoalScope {
 }
 
 export interface ProviderTurnCache {
+  readonly learning: ReturnType<typeof createProviderLearning>;
   beginGoal: (
     turn: string | undefined,
     previousTurn: string | undefined,
@@ -112,6 +114,7 @@ export interface ProviderTurnCache {
     stamp: ReviewStamp,
   ) => ClassifierResult | undefined;
   clearReviewsExcept: (turn: string | undefined) => void;
+  cancelReview: (turn: string, requestCount: number) => void;
   startReview: (
     turn: string,
     stamp: ReviewStamp,
@@ -220,6 +223,7 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
   const advisedTurns = new Map<string, AdvisedTurnRecord>();
   const pendingClassifierFlights = new Map<string, ClassifierFlight>();
   const classifierCircuit = createClassifierCircuit();
+  const learning = createProviderLearning();
   let classifierOwner: string | undefined;
   const turnRequests = new Map<string, number>();
   const reviews = new Map<string, BackgroundReview>();
@@ -246,10 +250,12 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
   };
 
   return {
+    learning,
     classifierCircuit,
     beginGoal: (turn, previousTurn, owner, branch, profile, config) => {
       if (classifierOwner !== owner) {
         classifierCircuit.reset();
+        escalation = {};
         classifierOwner = owner;
       }
       goalEpoch += 1;
@@ -396,6 +402,13 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
       }
       return review.result;
     },
+    cancelReview: (turn, requestCount) => {
+      const review = reviews.get(turn);
+      if (review?.startedAtRequest === requestCount) {
+        review.controller.abort();
+        reviews.delete(turn);
+      }
+    },
     clearReviewsExcept: (turn) => {
       for (const [key, review] of reviews)
         if (key !== turn) {
@@ -444,6 +457,7 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
       );
     },
     dispose: () => {
+      learning.reset();
       classifierCircuit.reset();
       classifierOwner = undefined;
       for (const flight of pendingClassifierFlights.values())

@@ -26,6 +26,7 @@ import type {
   RouterRequestObservation,
   RouterThinkingByProfile,
   RoutingDecision,
+  RoutingEngine,
 } from './types';
 import { modelChangeNotice } from './ui/notices';
 
@@ -51,6 +52,7 @@ interface ProviderStreamState {
   readonly lastExtensionContext: RequestContext | undefined;
   readonly pinnedTierByProfile: RouterPinByProfile;
   readonly thinkingByProfile: RouterThinkingByProfile;
+  readonly engineOverride?: RoutingEngine | undefined;
   readonly modeOverride?: RouterMode | undefined;
   selectedProfile: string | undefined;
   routerEnabled: boolean;
@@ -169,8 +171,24 @@ const prepareStreamRequest = async (
   };
   const branch = branchIds(entries);
   const owner = extensionContext?.sessionManager.getSessionId?.();
+  const controls = JSON.stringify([
+    pinnedTier,
+    thinkingOverrides,
+    config.maxSessionBudget,
+  ]);
   const isNativeRequestCurrent = () => {
-    if (!input.isCurrent()) return false;
+    if (
+      !input.isCurrent() ||
+      !state.routerEnabled ||
+      state.selectedProfile !== model.id ||
+      controls !==
+        JSON.stringify([
+          state.pinnedTierByProfile[model.id],
+          state.thinkingByProfile[model.id],
+          state.currentConfig.maxSessionBudget,
+        ])
+    )
+      return false;
     const manager = state.lastExtensionContext?.sessionManager;
     if (owner !== manager?.getSessionId?.()) return false;
     const current = branchIds(manager?.getBranch() ?? []);
@@ -200,6 +218,9 @@ const prepareStreamRequest = async (
     ...(thinkingOverrides ? { thinkingOverrides } : {}),
     mode: modeFor(config),
     getCurrentMode: () => modeFor(state.currentConfig),
+    getCurrentEngine: () => state.engineOverride ?? profile.engine ?? 'table',
+    cacheRetention: options?.cacheRetention,
+    holds: input.holds,
     accumulatedCost: state.accumulatedCost,
     lastDecision: state.lastDecision,
     ...(options?.signal ? { signal: options.signal } : {}),
@@ -309,11 +330,13 @@ const startStream = (input: ActiveRouterStreamInput): void => {
     let partialMessage: AssistantMessage | undefined;
     let discardAdvice: (() => void) | undefined;
     let generationSucceeded = false;
+    let discardLearning: (() => void) | undefined;
     let persistenceCompleted = false;
     try {
       const prepared = await prepareStreamRequest(input, (turn, config) => {
         discardAdvice = () => cache.deleteAdvisedDecision(turn, config);
       });
+      discardLearning = prepared.request.discard;
       const outcome = await runGeneration(input, prepared, observe);
       generationSucceeded = outcome.generationSucceeded;
       if (outcome.status === 'failed') {
@@ -366,7 +389,10 @@ const startStream = (input: ActiveRouterStreamInput): void => {
       });
       stream.end();
     } finally {
-      if (!generationSucceeded) discardAdvice?.();
+      if (!generationSucceeded) {
+        discardLearning?.();
+        discardAdvice?.();
+      }
       try {
         actions.updateStatus();
       } catch {
@@ -436,6 +462,9 @@ export const startRouterProviderStream = (input: RouterStreamInput): void => {
     },
     get thinkingByProfile() {
       return input.state.thinkingByProfile;
+    },
+    get engineOverride() {
+      return input.state.engineOverride;
     },
     get modeOverride() {
       return input.state.modeOverride;

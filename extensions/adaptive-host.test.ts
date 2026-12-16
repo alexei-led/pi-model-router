@@ -58,3 +58,45 @@ test('actual Pi loop changes tier, activity and physical effort in both directio
     JSON.stringify(observed),
   );
 });
+
+for (const engine of ['auto', 'shadow'] as const) {
+  test(`actual Pi ${engine} loop uses one classifier operation and only the served route`, {
+    timeout: 30000,
+  }, () => {
+    const config = {
+      ...adaptiveFixtureConfig,
+      advisor: { ...adaptiveFixtureConfig.advisor, reviewEveryRequests: 0 },
+      models: {
+        ...adaptiveFixtureConfig.models,
+        quick: { model: 'adaptive-fixture/quick', capability: { off: 3 } },
+      },
+      profiles: {
+        adaptive: { ...adaptiveFixtureConfig.profiles.adaptive, engine },
+      },
+    };
+    const fixture = hostFixture(config, 'router/adaptive', [
+      'extensions/test/adaptive-router-fixture.ts',
+    ]);
+    const result = fixture.run(
+      ['--print', 'Run the local adaptive fixture loop.'],
+      undefined,
+      25_000,
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stderr, /Failed to load extension|Error:/);
+    const raw = result.stdout.match(
+      /ADAPTIVE_FIXTURE_TRACE (\{[^\n]+\})/u,
+    )?.[1];
+    assert.ok(raw, result.stdout);
+    const trace: {
+      classifications: number;
+      physical: { model: string; effort: string }[];
+    } = JSON.parse(raw);
+    assert.equal(trace.classifications, 1);
+    assert.equal(trace.physical.length, 21);
+    for (const step of trace.physical) {
+      assert.equal(step.model, engine === 'auto' ? 'quick' : 'balanced');
+      assert.equal(step.effort, engine === 'auto' ? 'off' : 'low');
+    }
+  });
+}

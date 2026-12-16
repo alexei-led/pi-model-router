@@ -25,6 +25,7 @@ import type {
   RouterRequestObservation,
   RouterThinkingByProfile,
   RoutingDecision,
+  RoutingEngine,
 } from './types';
 import { ROUTER_TIERS } from './types';
 
@@ -53,7 +54,6 @@ export const registerRouterProvider = (
   state: {
     lastRegisteredModels: string;
     disposeProvider?: (() => void) | undefined;
-    clearProviderReviews?: (() => void) | undefined;
     readonly requestEpoch?: number;
     readonly ownerSignal?: AbortSignal;
     readonly currentConfig: RouterConfig;
@@ -66,8 +66,10 @@ export const registerRouterProvider = (
     lastDecision: RoutingDecision | undefined;
     readonly thinkingByProfile: RouterThinkingByProfile;
     readonly pinnedTierByProfile: RouterPinByProfile;
-    /** Session-only `/router mode` override. */
+    /** Session-only overrides; absence restores profile policy. */
     readonly modeOverride?: RouterMode | undefined;
+    readonly engineOverride?: RoutingEngine | undefined;
+    resetProviderLearning?: (() => void) | undefined;
     accumulatedCost: number;
     readonly registryTimeoutMs?: number;
   },
@@ -171,7 +173,10 @@ export const registerRouterProvider = (
   registrationSignal.addEventListener('abort', turnCache.dispose, {
     once: true,
   });
-  state.clearProviderReviews = () => turnCache.clearReviewsExcept(undefined);
+  state.resetProviderLearning = () => {
+    turnCache.learning.reset();
+    turnCache.clearReviewsExcept(undefined);
+  };
   state.disposeProvider = () => {
     registrationController.abort();
     registrationSignal.removeEventListener('abort', turnCache.dispose);

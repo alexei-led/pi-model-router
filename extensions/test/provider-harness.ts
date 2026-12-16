@@ -1,4 +1,8 @@
-import { type Context, normalizeContext } from '@earendil-works/pi-ai';
+import {
+  type CacheRetention,
+  type Context,
+  normalizeContext,
+} from '@earendil-works/pi-ai';
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -85,6 +89,7 @@ export const setup = () => {
     },
     signal?: AbortSignal,
     sessionId?: string,
+    cacheRetention?: CacheRetention,
   ) => {
     registerRouterProvider(api, state, actions);
     const config = register.mock.calls.at(-1)?.[1];
@@ -93,6 +98,7 @@ export const setup = () => {
     const streamOptions = {
       ...(signal ? { signal } : {}),
       ...(sessionId ? { sessionId } : {}),
+      ...(cacheRetention ? { cacheRetention } : {}),
     };
     return config.streamSimple(
       model('balanced', { provider: 'router', contextWindow: 8192 }),

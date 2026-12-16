@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
-import type { AssistantMessage, Context } from '@earendil-works/pi-ai';
+import type {
+  Api,
+  AssistantMessage,
+  CacheRetention,
+  Context,
+  Model,
+} from '@earendil-works/pi-ai';
 import {
   calculateContextTokens,
   type ExtensionContext,
@@ -20,6 +26,13 @@ import { type EscalationState, updateEscalation } from './escalation';
 import { effectivePolicy } from './modes';
 import type { ClassifierCircuitScope } from './privacy/classifier-circuit';
 import { promptKeyword, promptTierPlan } from './prompt-controls';
+import {
+  createRequestEconomics,
+  type RequestEconomics,
+} from './provider-economics';
+import { bindEngine, type SelectedRoute } from './provider-engine';
+import type { ProviderHolds } from './provider-failover';
+import { opaqueId } from './provider-learning';
 import {
   createClassifierFlightKey,
   type GoalScope,
@@ -43,12 +56,14 @@ import type {
   GenerationDiagnostics,
   PromptKeyword,
   ResolvedMode,
+  RoutePair,
   RoutePlan,
   RouterConfig,
   RouterProfile,
   RouterThinkingByTier,
   RouterTier,
   RoutingDecision,
+  RoutingEngine,
 } from './types';
 import { ROUTER_TIERS } from './types';
 
@@ -65,6 +80,10 @@ export interface RouterRequestIdentity {
 }
 
 export interface PreparedRouterRequest {
+  admitAttempt: (pair: RoutePair, model: Model<Api>) => boolean;
+  current: () => boolean;
+  complete: (model: Model<Api>, message: AssistantMessage) => void;
+  discard: () => void;
   notificationIndices?: readonly number[] | undefined;
   plan: RoutePlan;
   decision: RoutingDecision;
@@ -81,6 +100,9 @@ export interface PreparedRouterRequest {
 }
 
 interface RequestRouteInput {
+  holds?: ProviderHolds;
+  cacheRetention?: CacheRetention | undefined;
+  getCurrentEngine?: () => RoutingEngine;
   profileName: string;
   profile: RouterProfile;
   config: RouterConfig;
@@ -181,11 +203,6 @@ export const requiresGoogleContinuation = (
       (entry.type === 'text' && !!entry.textSignature),
   );
 
-interface SelectedRoute {
-  decision: RoutingDecision;
-  plan: RoutePlan;
-}
-
 const modeFields = (
   input: RequestRouteInput,
   plan: RoutePlan,
@@ -242,6 +259,45 @@ const recoveryScopeMatches = (
   );
 };
 
+/** A newly held primary may disappear after its explicit fallback succeeded. Only
+ * rebase the unchanged surviving attempts, never pick up a new retry or effort. */
+const continuationPlan = (
+  input: RequestRouteInput,
+  matrix: RouteMatrix,
+  record: SelectedRoute,
+  imageAttached: boolean,
+) => {
+  const previous = record.plan;
+  const source = matrix.plans.find(
+    (plan) => plan.tier === previous.tier && plan.cell === previous.cell,
+  );
+  if (!source) return;
+  if (source.id === (previous.sourcePlanId ?? previous.id)) return previous;
+  if (
+    !input.holds ||
+    JSON.stringify(source.config) !== JSON.stringify(previous.config)
+  )
+    return;
+  const remaining = previous.attempts.filter(
+    (pair) => !input.holds?.lookup(input.config, pair.model),
+  );
+  if (remaining.length === previous.attempts.length) return;
+  const keyword = record.decision.promptControl?.keyword;
+  const current =
+    previous.sourcePlanId &&
+    (keyword === 'morethink' || keyword === 'lessthink')
+      ? stepPlanEffort(
+          source,
+          (provider, id) => input.registry.find(provider, id),
+          imageAttached,
+          keyword === 'morethink' ? 'up' : 'down',
+        )
+      : source;
+  return JSON.stringify(remaining) === JSON.stringify(current.attempts)
+    ? current
+    : undefined;
+};
+
 const canReuseContinuation = (
   input: RequestRouteInput,
   matrix: RouteMatrix,
@@ -251,6 +307,7 @@ const canReuseContinuation = (
 ): SelectedRoute | undefined => {
   const turn = input.identity.turn;
   const record = turn ? input.cache.continuationFor(turn) : undefined;
+  const plan = record && continuationPlan(input, matrix, record, imageAttached);
   if (
     !record ||
     !assistant ||
@@ -260,17 +317,15 @@ const canReuseContinuation = (
     !branchExtends(record.branch, input.identity.branch) ||
     assistant.provider !== record.decision.targetProvider ||
     assistant.model !== record.decision.targetModelId ||
-    !matrix.plans.some(
-      (plan) => plan.id === (record.plan.sourcePlanId ?? record.plan.id),
-    ) ||
+    !plan ||
     !(
-      record.plan.sourcePlanId
+      plan.sourcePlanId
         ? currentPlanPairs(
-            record.plan,
+            plan,
             (provider, id) => input.registry.find(provider, id),
             imageAttached,
           )
-        : record.plan.attempts
+        : plan.attempts
     ).some(
       (pair) =>
         pair.model === record.decision.targetLabel &&
@@ -294,7 +349,7 @@ const canReuseContinuation = (
   )
     return undefined;
   return {
-    plan: record.plan,
+    plan,
     decision: {
       ...record.decision,
       reasonCode: 'continuation',
@@ -367,7 +422,10 @@ const classifierScope = (input: RequestRouteInput): ClassifierCircuitScope => {
   const settings = () =>
     JSON.stringify([
       config.advisor,
-      profile.advisor,
+      profile,
+      input.getCurrentEngine?.() ?? profile.engine,
+      config.models,
+      config.activityRouting,
       effectivePolicy(config, input.mode.mode, profile),
     ]);
   const authorization = settings();
@@ -453,6 +511,8 @@ const reviewStamp = (
   identity: JSON.stringify([
     policy,
     selected.plan.id,
+    selected.decision.targetLabel,
+    selected.decision.thinking,
     selected.decision.activityPreference,
     matrix.plans.map((plan) => plan.id),
     input.goalScope?.current
@@ -766,7 +826,13 @@ const chooseAdvisorRoute = async (
       : undefined;
   const activity = opsFloor && plan?.cell === 'ops' ? 'ops' : requestedActivity;
   // Advice resolves a current cell; representative IDs never become physical targets by themselves.
-  const validated = plan && matrix.plans.some((entry) => entry.id === plan.id);
+  const validated =
+    plan &&
+    matrix.plans.some((entry) => entry.id === plan.id) &&
+    // Reranking cannot introduce a cell outside the classifier's eligibility fence.
+    ((input.getCurrentEngine?.() ?? input.profile.engine) !== 'auto' ||
+      (matrix.plans.length === current.plans.length &&
+        matrix.plans.every((entry, i) => current.plans[i]?.id === entry.id)));
   if (!validated && reviewResult) {
     selected.decision = {
       ...selected.decision,
@@ -806,6 +872,10 @@ const chooseAdvisorRoute = async (
   if (validated)
     selected = {
       plan,
+      continuedGoal:
+        result.goalRelation === 'continuation' &&
+        !!input.goalScope?.previous &&
+        result.diagnostics.activityOutcome === 'selected',
       decision: {
         ...decisionForPlan(input, plan, 'classifier'),
         activity,
@@ -860,6 +930,7 @@ const applySwitchPolicy = (
   incumbent: SelectedRoute | undefined,
   proposed: SelectedRoute,
   contextTokens: number,
+  economics: RequestEconomics,
 ): SelectedRoute => {
   if (
     !incumbent ||
@@ -925,18 +996,41 @@ const applySwitchPolicy = (
       activity: incumbent.decision.activity !== proposed.decision.activity,
     },
   );
+  const policy = effectivePolicy(input.config, input.mode.mode, input.profile);
+  const current = economics.quote(
+    actualPair,
+    input.mode.mode,
+    proposed.decision.activity,
+  );
+  const next = economics.quote(
+    proposedPair,
+    input.mode.mode,
+    proposed.decision.activity,
+  );
+  const useEconomics =
+    !previousGeneration?.modelMismatch &&
+    current &&
+    next &&
+    (current.proposed.cache ||
+      next.proposed.cache ||
+      input.cacheRetention === 'none' ||
+      policy.returnRule !== undefined);
   const decision = evaluateSwitch({
+    ...(useEconomics
+      ? {
+          economics: {
+            current: { ...current.proposed, outputScale: 1 },
+            proposed: next.proposed,
+          },
+        }
+      : {}),
     current: actualPair,
     proposed: proposedPair,
     currentModel,
     proposedModel: nextModel,
     config: {
       ...input.config,
-      switchPolicy: effectivePolicy(
-        input.config,
-        input.mode.mode,
-        input.profile,
-      ),
+      switchPolicy: policy,
     },
     ...(previousGeneration ? { previousGeneration } : {}),
     contextTokens,
@@ -1042,15 +1136,8 @@ const applyEscalation = (
   matrix: RouteMatrix,
   budget: boolean,
   policy: string,
-  incumbentTier: RouterTier | undefined,
+  { state, floor }: ReturnType<typeof updateEscalation>,
 ): SelectedRoute => {
-  const { state, floor } = updateEscalation(input.cache.escalation(), {
-    messages: routingContext(input).messages,
-    // Review may downshift, but the incumbent issued the failing tool call.
-    incumbent: incumbentTier ?? selected.plan.tier,
-    holdTurns: effectivePolicy(input.config, input.mode.mode, input.profile)
-      .escalationHoldTurns,
-  });
   input.cache.setEscalation(state);
   if (
     state.costRecovery &&
@@ -1104,6 +1191,128 @@ const applyEscalation = (
   };
 };
 
+const startRouting = (
+  input: RequestRouteInput,
+  contextTokens: number,
+  budget: boolean,
+) => {
+  const engineFor = () =>
+    input.getCurrentEngine?.() ?? input.profile.engine ?? 'table';
+  const engine = engineFor();
+  const policyKey = () =>
+    opaqueId([
+      engineFor(),
+      input.identity.owner,
+      input.config.maxSessionBudget,
+      input.config.models,
+      input.getCurrentMode().mode,
+      input.profileName,
+      input.profile,
+      input.pinnedTier,
+      input.thinkingOverrides,
+      input.config.advisor,
+      input.config.activityRouting,
+      effectivePolicy(input.config, input.getCurrentMode().mode, input.profile),
+      budget,
+    ]);
+  const basePolicy = policyKey();
+  const ticket = input.cache.learning.begin({
+    config: input.config,
+    policy: basePolicy,
+    identity: input.identity,
+    context: input.context,
+    nowMs: input.holds?.now() ?? Date.now(),
+  });
+  const economics = createRequestEconomics({
+    config: input.config,
+    profile: input.profile,
+    context: input.context,
+    contextTokens,
+    engine,
+    retention: input.cacheRetention,
+    holds: input.holds,
+    ticket,
+    find: (provider, id) => input.registry.find(provider, id),
+  });
+  return { engineFor, engine, policyKey, basePolicy, ticket, economics };
+};
+
+const dispatchPolicy = (
+  input: RequestRouteInput,
+  routing: ReturnType<typeof startRouting>,
+  bound: ReturnType<typeof bindEngine>,
+  mode: ResolvedMode['mode'],
+  recovery: boolean,
+  requestCount: number,
+) => {
+  const { engineFor, engine, policyKey, basePolicy, economics, ticket } =
+    routing;
+  const current = () => {
+    try {
+      return (
+        !input.signal?.aborted &&
+        input.isNativeRequestCurrent?.() !== false &&
+        input.getCurrentConfig() === input.config &&
+        input.config.profiles[input.profileName] === input.profile &&
+        engineFor() === engine &&
+        input.getCurrentMode().mode === mode
+      );
+    } catch {
+      // A torn-down host cannot authorize a retry or invalidate an emitted answer.
+      return false;
+    }
+  };
+  return {
+    ...bound,
+    current,
+    admitAttempt: (pair: RoutePair, model: Model<Api>) =>
+      economics.admit(pair, mode, recovery, model, bound.decision.activity),
+    complete: (model: Model<Api>, message: AssistantMessage) => {
+      if (current() && basePolicy === policyKey())
+        bound.complete(model, message);
+      else ticket.complete();
+    },
+    discard: () => {
+      if (input.identity.turn)
+        input.cache.cancelReview(input.identity.turn, requestCount);
+      ticket.complete();
+    },
+  };
+};
+
+const progressAllowed = (input: RequestRouteInput) => {
+  const notifications = new Set(input.notificationIndices);
+  const lastUser = input.context.messages.findLastIndex(
+    (message, index) => message.role === 'user' && !notifications.has(index),
+  );
+  return !input.notificationIndices?.some((index) => index > lastUser);
+};
+
+const engineBypass = (
+  input: RequestRouteInput,
+  advised: SelectedRoute,
+  selected: SelectedRoute,
+  mandatory: boolean,
+  budget: boolean,
+  recovery: boolean,
+  validContinuation: boolean,
+) => {
+  if (mandatory) return 'native';
+  if (input.pinnedTier) return 'pin';
+  if (budget) return 'budget';
+  if (recovery) return 'recovery';
+  if (selected.decision.promptControl) return 'control';
+  if (!validContinuation) return 'invalid-continuation';
+  const { decision } = advised;
+  if (
+    decision.isClassifier &&
+    decision.classification?.outcome === 'selected' &&
+    decision.reuse !== 'same-turn'
+  )
+    return;
+  return decision.reuse ? 'reuse' : 'no-advice';
+};
+
 export const prepareRouterRequest = async (
   input: RequestRouteInput,
 ): Promise<PreparedRouterRequest> => {
@@ -1138,39 +1347,48 @@ export const prepareRouterRequest = async (
   const mustContinueGoogle = priorAssistant
     ? requiresGoogleContinuation(priorAssistant)
     : false;
-  const basePolicy = JSON.stringify([
-    input.mode.mode,
-    input.profileName,
-    input.profile,
-    input.pinnedTier,
-    input.thinkingOverrides,
-    input.config.advisor,
-    input.config.activityRouting,
-    effectivePolicy(input.config, input.mode.mode, input.profile),
-    budget,
-  ]);
+  const routing = startRouting(input, contextTokens, budget);
+  const { engine, engineFor, ticket, economics, basePolicy } = routing;
   const held = updateEscalation(input.cache.escalation(), {
     messages: routingContext(input).messages,
     incumbent: undefined,
     holdTurns: 0,
   });
+  const mandatory = toolContinuation && mustContinueGoogle;
+  const allowRecovery = !budget && !input.pinnedTier && !mandatory;
+  const heldFloor = allowRecovery && !!held.floor && !held.costRecovery;
   let recovering =
+    allowRecovery &&
     held.costRecovery === true &&
-    recoveryScopeMatches(held.state, input, basePolicy) &&
-    !budget &&
-    !input.pinnedTier &&
-    !(toolContinuation && mustContinueGoogle);
-  const matrixFor = (tokens: number, mode = input.mode.mode) =>
-    buildRouteMatrix(
+    recoveryScopeMatches(held.state, input, basePolicy);
+  const matrixFor = (
+    tokens: number,
+    mode = input.mode.mode,
+    recovery = recovering || heldFloor,
+  ) => {
+    let blocked = false;
+    const matrix = buildRouteMatrix(
       input.profile,
-      (provider, id) => input.registry.find(provider, id),
+      economics.find,
       imageAttached,
       tokens,
       input.thinkingOverrides,
       input.config.activityRouting !== 'off',
       input.pinnedTier,
-      { mode, budgetExceeded: budget, recoverCostHigh: recovering },
+      {
+        mode,
+        budgetExceeded: budget,
+        recoverCostHigh: recovering,
+        admit: (pair) => {
+          if (input.holds?.lookup(input.config, pair.model)) blocked = true;
+          return economics.admit(pair, mode, recovery);
+        },
+      },
     );
+    if (blocked && !matrix.plans.length)
+      throw new Error('No eligible route. On hold: configured models.');
+    return matrix;
+  };
   let matrix = matrixFor(contextTokens);
   let currentMatrix = matrix;
   const available = () => {
@@ -1246,7 +1464,7 @@ export const prepareRouterRequest = async (
     }
   }
 
-  let selected = toolContinuation
+  let selected: SelectedRoute | undefined = toolContinuation
     ? continuationRoute
     : turn
       ? input.cache.reusableAdvisedDecision(
@@ -1281,6 +1499,9 @@ export const prepareRouterRequest = async (
     reviewResult,
   );
   input.signal?.throwIfAborted();
+  if (engineFor() !== engine)
+    throw new DOMException('Router engine changed', 'AbortError');
+  const advised = selected;
   if (keyword)
     selected = applyPromptControl(
       input,
@@ -1291,7 +1512,13 @@ export const prepareRouterRequest = async (
       imageAttached,
     );
   if (reviewResult?.advice && selected.decision.isClassifier)
-    selected = applySwitchPolicy(input, incumbent, selected, contextTokens);
+    selected = applySwitchPolicy(
+      input,
+      incumbent,
+      selected,
+      contextTokens,
+      economics,
+    );
   if (toolContinuation)
     selected = continueCompatibleRoute(
       input,
@@ -1301,19 +1528,62 @@ export const prepareRouterRequest = async (
       priorAssistant,
       mustContinueGoogle,
     );
-  if (!input.pinnedTier && !(toolContinuation && mustContinueGoogle))
+  const mode = input.getCurrentMode().mode;
+  let recovery = recovering;
+  if (!input.pinnedTier && !mandatory) {
+    const hold = updateEscalation(input.cache.escalation(), {
+      messages: routingContext(input).messages,
+      // The incumbent issued the failing tool call, even if review proposed a downshift.
+      incumbent: incumbent?.plan.tier ?? selected.plan.tier,
+      holdTurns: effectivePolicy(input.config, mode, input.profile)
+        .escalationHoldTurns,
+    });
+    recovery ||= !!hold.floor && !hold.costRecovery && !budget;
+    if (recovery && !recovering && !heldFloor && engine === 'auto')
+      currentMatrix = matrixFor(contextTokens, mode, true);
     selected = applyEscalation(
       input,
       selected,
       currentMatrix,
       budget,
       basePolicy,
-      incumbent?.plan.tier,
+      hold,
     );
+  }
+  const continuing =
+    ticket.incumbent &&
+    (toolContinuation
+      ? validContinuation && ticket.incumbent.turn === turn
+      : advised.continuedGoal &&
+        ticket.incumbent.turn === input.identity.previousTurn);
+  const bound = bindEngine({
+    engine,
+    mode,
+    table: selected,
+    advised,
+    matrix: currentMatrix,
+    profile: input.profile,
+    config: input.config,
+    economics,
+    ticket,
+    continuing: !!continuing,
+    decisionFor: (plan) => decisionForPlan(input, plan, 'classifier'),
+    progressAllowed: progressAllowed(input),
+    bypass: engineBypass(
+      input,
+      advised,
+      selected,
+      mandatory,
+      budget,
+      recovery,
+      validContinuation,
+    ),
+  });
+  selected = bound;
   if (toolContinuation && !mustContinueGoogle)
     scheduleBackgroundReview(
       input,
-      matrix,
+      currentMatrix,
       selected,
       policy,
       requestCount,
@@ -1321,7 +1591,7 @@ export const prepareRouterRequest = async (
     );
   selected.decision.generation = undefined;
   return {
-    ...selected,
+    ...dispatchPolicy(input, routing, bound, mode, recovery, requestCount),
     notificationIndices: input.notificationIndices,
     profile: input.profile,
     ...(turn ? { turn } : {}),

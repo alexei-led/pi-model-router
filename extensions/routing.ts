@@ -123,6 +123,7 @@ const availableRouteAttempts = (
   findModel: (provider: string, modelId: string) => Model<Api> | undefined,
   imageAttached: boolean,
   thinkingOverrides?: RouterThinkingByTier,
+  admit?: (pair: RoutePair) => boolean,
 ): RouteAttempt[] =>
   ROUTER_TIERS.flatMap((tier) => {
     const config = profile[tier];
@@ -178,7 +179,8 @@ const availableRouteAttempts = (
       })
       .filter(
         (pair, index, pairs) =>
-          pairs.findIndex((other) => other.model === pair.model) === index,
+          pairs.findIndex((other) => other.model === pair.model) === index &&
+          (!admit || admit(pair)),
       );
   });
 
@@ -479,11 +481,18 @@ const applyModeToCell = (
   contextTokens: number,
   recoverCostHigh = false,
   activity?: RoutePlan['cell'],
+  admit?: (pair: RoutePair) => boolean,
 ): ModeCell => {
   const configAt = (tier: RouterTier) => cellProfile[tier] ?? generic[tier];
   const resolved = { ...generic, ...cellProfile };
   // Lever sources use configured routes: another tier's manual override stays with that tier.
-  const pairs = availableRoutePairs(resolved, findModel, imageAttached);
+  const pairs = availableRoutePairs(
+    resolved,
+    findModel,
+    imageAttached,
+    undefined,
+    admit,
+  );
   const primaries = primaryRoutePairs(resolved, pairs);
   // Another tier's route is a lever only if its model holds the request.
   const fits = (pair: RoutePair, config: RoutedTierConfig | undefined) => {
@@ -514,6 +523,8 @@ const applyModeToCell = (
           { [tier]: preferred, effortPolicy: generic.effortPolicy },
           findModel,
           imageAttached,
+          undefined,
+          admit,
         ).find((pair) => pair.model === preferred.model)
       : undefined;
     const own = primaries.find((pair) => pair.tier === tier);
@@ -617,6 +628,8 @@ export const buildRouteMatrix = (
     mode: RouterMode;
     budgetExceeded: boolean;
     recoverCostHigh?: boolean;
+    /** Hard request policy applies before context fit and fallback promotion. */
+    admit?: (pair: RoutePair) => boolean;
   },
 ): RouteMatrix => {
   const cells = [
@@ -642,6 +655,7 @@ export const buildRouteMatrix = (
             contextTokens,
             mode.recoverCostHigh,
             cell.cell,
+            mode.admit,
           )
         : { profile: cell.profile, thinkingOverrides, provenance: {} };
     return {
@@ -653,6 +667,7 @@ export const buildRouteMatrix = (
         findModel,
         imageAttached,
         moded.thinkingOverrides,
+        mode?.admit,
       ),
     };
   });

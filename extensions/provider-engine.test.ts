@@ -1,0 +1,750 @@
+import type { CacheRetention, Context } from '@earendil-works/pi-ai';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { normalizeConfig } from './config';
+import { selectEngineRoute } from './engine/selection';
+import { snapshotDecision } from './state';
+import {
+  consume,
+  events,
+  failure,
+  message,
+  model,
+  required,
+} from './test/fixtures';
+import {
+  classifierResponse,
+  enableAdvisors,
+  setup,
+  userContext,
+} from './test/provider-harness';
+import type { RoutingEngine } from './types';
+
+const fixture = (engine: RoutingEngine = 'auto') => {
+  const s = setup();
+  const native = { owner: 'native-owner', branch: ['root'] };
+  Object.assign(required(s.state.lastExtensionContext).sessionManager, {
+    getSessionId: () => native.owner,
+    getBranch: () => native.branch.map((id) => ({ type: 'message', id })),
+  });
+  s.models.push(model('deep'), model('docs'));
+  for (const target of s.models) {
+    const rate = target.id === 'deep' ? 10 : target.id === 'primary' ? 4 : 1;
+    target.cost = {
+      input: rate,
+      output: rate * 2,
+      cacheRead: rate / 10,
+      cacheWrite: rate * 1.25,
+    };
+    target.promptCache = { short: 10, long: 30 };
+  }
+  const cache = { mode: 'automatic' };
+  const { config, warnings } = normalizeConfig({
+    models: {
+      deep: { model: 'test/deep', cache, capability: { high: 3 } },
+      primary: { model: 'test/primary', cache, capability: { medium: 2 } },
+      small: { model: 'test/small', cache, capability: { low: 1 } },
+      docs: {
+        model: 'test/docs',
+        cache,
+        capability: { low: 3 },
+        billing: 'plan',
+      },
+      backup: { model: 'test/fallback', cache, thinkingLevels: ['low'] },
+    },
+    profiles: {
+      balanced: {
+        engine,
+        activityPreset: 'off',
+        high: { model: 'deep', thinking: 'high' },
+        medium: { model: 'primary', thinking: 'medium', fallbacks: ['backup'] },
+        low: { model: 'small', thinking: 'low' },
+        activities: { docs: { low: { model: 'docs' } } },
+      },
+    },
+  });
+  expect(warnings).toEqual([]);
+  s.state.currentConfig = config;
+  enableAdvisors(s);
+  const answer = {
+    tier: 'medium',
+    confidence: 0.8,
+    activity: 'code',
+    phase: 'produce',
+    relation: 'new-task',
+  };
+  const choice = (choice: string) => ({
+    type: 'choice' as const,
+    choice,
+    confidence: 0.98,
+    probabilities: { [choice]: 1 },
+  });
+  const classify = vi.mocked(s.registry.classify);
+  classify.mockImplementation(async (target, context) => {
+    const response = classifierResponse(target, context, answer.tier);
+    const route = required(response.answers.route);
+    return {
+      ...response,
+      answers: {
+        route: { ...route, confidence: answer.confidence },
+        activity: choice(answer.activity),
+        phase: choice(answer.phase),
+        continuity: choice(answer.relation),
+      },
+    };
+  });
+  const history: Context = { messages: [] };
+  const turn = async (text = 'private input', retention?: CacheRetention) => {
+    history.messages.push(
+      ...userContext(text, history.messages.length + 1).messages,
+    );
+    native.branch.push(String(history.messages.length));
+    const { result } = await consume(
+      s.stream(history, undefined, 'transport-id', retention),
+    );
+    if (result.stopReason === 'stop')
+      history.messages.push({ ...result, thinkingLevel: 'off' });
+    answer.relation = 'continuation';
+    return result;
+  };
+  const decision = () => required(s.state.lastDecision);
+  const snapshot = () => required(decision().engine);
+  const route = (ref: string) =>
+    required(
+      snapshot().routes.find((entry) => entry.pair.model === `test/${ref}`),
+    );
+  return {
+    ...s,
+    config,
+    profile: required(config.profiles.balanced),
+    modelsByName: required(config.models),
+    answer,
+    native,
+    classify,
+    history,
+    turn,
+    decision,
+    snapshot,
+    route,
+  };
+};
+
+afterEach(() => vi.useRealTimers());
+
+describe('profile engine binding', () => {
+  it.each(['auto', 'shadow', 'table'] as const)(
+    'executes %s over exact effort/activity, one classifier proposal and no extra generation',
+    async (engine) => {
+      const s = fixture(engine);
+      required(s.modelsByName.small).capability = {
+        low: { code: 3, default: 0 },
+      };
+      const result = await s.turn();
+      expect(result.model).toBe(engine === 'auto' ? 'small' : 'primary');
+      expect(s.classify).toHaveBeenCalledOnce();
+      expect(s.delegate).toHaveBeenCalledOnce();
+      const stamp = s.snapshot();
+      expect(stamp.input.candidates).toHaveLength(4);
+      expect(stamp.input.tableId).toBe(s.route('primary').id);
+      expect(stamp.result.engine).toBe(engine);
+      expect(stamp.result.servedId).toBe(s.route(result.model).id);
+      expect(stamp.result.shadow?.servedId).toBe(
+        engine === 'shadow' ? s.route('small').id : undefined,
+      );
+      expect(s.route('small').rating).toMatchObject({
+        score: 3,
+        matched: 'code',
+      });
+      expect(stamp.routes.map(({ pair }) => pair.model)).not.toContain(
+        'test/fallback',
+      );
+      expect(JSON.stringify(stamp.input)).not.toMatch(
+        /private|native-owner|test\/|transport-id/,
+      );
+      expect(
+        selectEngineRoute(JSON.parse(JSON.stringify(stamp.input))),
+      ).toEqual(stamp.result);
+      expect(snapshotDecision(s.decision())).not.toHaveProperty('engine');
+      await consume(s.stream({ messages: s.history.messages.slice(0, 1) }));
+      expect(s.classify).toHaveBeenCalledOnce();
+      expect(s.snapshot().input.bypass).toBe('reuse');
+      expect(s.snapshot().input.advice).toBeUndefined();
+      expect(s.decision().targetModelId).toBe(result.model);
+    },
+  );
+
+  it('keeps pins, budget, explicit user controls, overrides and advisor failure ahead of ranking', async () => {
+    const s = fixture();
+    required(s.modelsByName.small).capability = { low: 3 };
+    s.state.pinnedTierByProfile.balanced = 'high';
+    expect((await s.turn()).model).toBe('deep');
+    expect(s.snapshot().input.bypass).toBe('pin');
+    delete s.state.pinnedTierByProfile.balanced;
+    s.config.maxSessionBudget = 0;
+    expect((await s.turn()).model).toBe('primary');
+    expect(s.snapshot().input.bypass).toBe('budget');
+    expect(s.classify).not.toHaveBeenCalled();
+    delete s.config.maxSessionBudget;
+    s.state.thinkingByProfile.balanced = { high: 'low' };
+    expect((await s.turn('maxthink this')).model).toBe('deep');
+    expect(s.snapshot().input.bypass).toBe('control');
+    expect(s.decision().thinking).toBe('low');
+    s.classify.mockRejectedValueOnce(new Error('unavailable'));
+    expect((await s.turn()).model).toBe('primary');
+    expect(s.snapshot().input.bypass).toBe('no-advice');
+    expect(s.decision().advisor).toBe('classifier-fallback');
+  });
+
+  it('fences reversible engine changes and rejects an engine changed during initial advice', async () => {
+    const s = fixture('table');
+    required(s.modelsByName.small).capability = { low: 3 };
+    expect((await s.turn()).model).toBe('primary');
+    s.state.engineOverride = 'auto';
+    expect((await s.turn()).model).toBe('small');
+    expect(s.snapshot().input.continuing).toBe(false);
+    s.state.engineOverride = undefined;
+    expect((await s.turn()).model).toBe('primary');
+    const original = required(s.classify.getMockImplementation());
+    s.classify.mockImplementationOnce(async (...args) => {
+      s.state.engineOverride = 'shadow';
+      return original(...args);
+    });
+    expect((await s.turn()).stopReason).toBe('aborted');
+    expect(s.delegate).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('successful native evidence', () => {
+  it('gates upgrades using fresh accepted votes and counts only completed generations', async () => {
+    const s = fixture();
+    expect((await s.turn()).model).toBe('primary');
+    s.answer.tier = 'high';
+    expect((await s.turn()).model).toBe('primary');
+    expect(s.snapshot().input).toMatchObject({
+      continuing: true,
+      dwellRequests: 1,
+      advice: { tier: 'high', topChoiceConfidence: 0.8 },
+    });
+    expect(s.snapshot().result).toMatchObject({
+      reason: 'votes',
+      votes: { auto: { count: 1 } },
+    });
+    expect(s.decision().proposedRoute?.model).toBe('test/deep');
+    expect((await s.turn()).model).toBe('deep');
+    expect(s.snapshot().input.dwellRequests).toBe(2);
+    expect(s.snapshot().result.votes?.auto).toBeUndefined();
+    await s.turn();
+    expect(s.snapshot().input.dwellRequests).toBe(1);
+    expect(s.snapshot().input.votes).toBeUndefined();
+  });
+
+  it.each(['shadow', 'table'] as const)(
+    'applies explicit %s stability and reports post-gate Shadow instead of its proposal',
+    async (engine) => {
+      const s = fixture(engine);
+      s.profile.switchPolicy = { stability: true };
+      await s.turn();
+      s.answer.tier = 'high';
+      expect((await s.turn()).model).toBe('primary');
+      const { result } = s.snapshot();
+      expect(result.reason).toBe('votes');
+      if (engine === 'shadow')
+        expect(result.shadow).toMatchObject({
+          reason: 'votes',
+          proposedId: s.route('deep').id,
+          servedId: s.route('primary').id,
+        });
+      expect((await s.turn()).model).toBe('deep');
+      expect(s.classify).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it('requires fresh semantic progress, probability and payback to downgrade a continuing goal', async () => {
+    const s = fixture();
+    s.profile.switchPolicy = { minDwellRequests: 0, downgradeVotes: 1 };
+    s.answer.tier = 'high';
+    await s.turn();
+    s.answer.tier = 'low';
+    expect((await s.turn('tests passed; commit')).model).toBe('deep');
+    expect(s.snapshot().result.reason).toBe('progress');
+    s.answer.phase = 'report';
+    expect((await s.turn()).model).toBe('small');
+    expect(s.route('small').comparison?.horizonDeltaUsd).toBeLessThan(0);
+    expect(s.snapshot().input.advice).toMatchObject({
+      semanticProgress: true,
+      routeProbability: 1,
+    });
+  });
+
+  it.each([
+    'owner',
+    'branch',
+    'config',
+    'policy',
+    'cut',
+    'reset',
+    'new-task',
+    'epoch',
+  ])('never transports votes across %s', async (boundary) => {
+    const s = fixture();
+    await s.turn();
+    s.answer.tier = 'high';
+    await s.turn();
+    expect(s.snapshot().result.reason).toBe('votes');
+    if (boundary === 'owner') s.native.owner = 'other';
+    if (boundary === 'branch') s.native.branch = ['sibling'];
+    if (boundary === 'config')
+      s.state.currentConfig = structuredClone(s.config);
+    if (boundary === 'policy') s.config.sessionPolicy = { minDwellRequests: 1 };
+    if (boundary === 'cut') s.history.messages.splice(0, 2);
+    if (boundary === 'reset') required(s.state.resetProviderLearning)();
+    if (boundary === 'new-task') s.answer.relation = 'new-task';
+    if (boundary === 'epoch') s.state.requestEpoch = 1;
+    expect((await s.turn()).model).toBe('deep');
+    expect(s.snapshot().input).toMatchObject({
+      continuing: false,
+      dwellRequests: 0,
+    });
+    expect(s.snapshot().input.votes).toBeUndefined();
+    if (boundary !== 'new-task')
+      expect(s.route('primary').cache?.condition).toBe('cold');
+  });
+
+  it('uses retention and public promptCache expiry, and resets after mismatched generation', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const s = fixture();
+    await s.turn('first', 'long');
+    vi.setSystemTime(Date.now() + 15_000);
+    await s.turn();
+    expect(s.route('primary').cache).toMatchObject({
+      condition: 'recent',
+      ageMs: 15_000,
+      readTokens: 1,
+    });
+    expect(s.snapshot().loss).toMatchObject({ cause: 'unknown', tokens: 1 });
+    vi.setSystemTime(Date.now() + 10_000);
+    await s.turn();
+    expect(s.route('primary').cache?.condition).toBe('expired');
+    await s.turn('disabled', 'none');
+    expect(s.route('primary').price?.mode).toBe('disabled');
+    expect(s.delegate.mock.calls.at(-1)?.[2]?.cacheRetention).toBe('none');
+    s.delegate.mockReturnValueOnce(
+      events({
+        type: 'done',
+        reason: 'stop',
+        message: message({ responseModel: 'other' }),
+      }),
+    );
+    await s.turn();
+    expect(s.snapshot().loss).toBeUndefined();
+    await s.turn();
+    expect(s.route('primary').cache?.condition).toBe('cold');
+    expect(s.snapshot().input.continuing).toBe(false);
+  });
+
+  it.each(['reset', 'branch', 'policy', 'abort', 'failed'])(
+    'ignores a terminal generation after %s',
+    async (change) => {
+      const s = fixture();
+      const controller = new AbortController();
+      s.delegate.mockImplementationOnce(() => {
+        if (change === 'reset') required(s.state.resetProviderLearning)();
+        if (change === 'branch') s.native.branch = ['sibling'];
+        if (change === 'policy') s.config.sessionPolicy = { stability: false };
+        if (change === 'abort') controller.abort();
+        return change === 'failed'
+          ? failure()
+          : events({ type: 'done', reason: 'stop', message: message() });
+      });
+      if (change === 'failed') s.delegate.mockReturnValueOnce(failure());
+      const context = userContext();
+      const { result } = await consume(s.stream(context, controller.signal));
+      if (change === 'abort') expect(result.stopReason).toBe('aborted');
+      if (change === 'failed') expect(result.stopReason).toBe('error');
+      s.native.branch = ['root'];
+      delete s.config.sessionPolicy;
+      s.history.messages.push(...context.messages, message());
+      await s.turn();
+      expect(s.route('primary').cache?.condition).toBe('cold');
+      expect(s.snapshot().input.dwellRequests).toBe(0);
+    },
+  );
+});
+
+describe('matrix and dispatch boundaries', () => {
+  it.each(['table', 'shadow', 'auto'] as const)(
+    'respects symmetric own-history in %s for pins, older history and explicit fallbacks',
+    async (engine) => {
+      const s = fixture(engine);
+      s.modelsByName.alias = { model: 'test/deep', requiresOwnHistory: true };
+      s.state.pinnedTierByProfile.balanced = 'high';
+      s.history.messages.push(message({ model: 'small' }));
+      expect((await s.turn()).stopReason).toBe('error');
+      s.history.messages.splice(0);
+      expect((await s.turn()).model).toBe('deep');
+      expect((await s.turn()).model).toBe('deep');
+      s.state.pinnedTierByProfile.balanced = 'medium';
+      expect((await s.turn()).stopReason).toBe('error');
+      s.history.messages.push(message());
+      expect((await s.turn()).stopReason).toBe('error');
+      s.history.messages.splice(0);
+      s.history.messages.push(message());
+      required(s.profile.medium).fallbacks = ['test/deep'];
+      s.delegate.mockReturnValueOnce(failure());
+      expect((await s.turn()).stopReason).toBe('error');
+      expect(s.delegate.mock.calls.map(([target]) => target.id)).toEqual([
+        'deep',
+        'deep',
+        'primary',
+      ]);
+    },
+  );
+
+  it.each(['excluded', 'recovery-only', 'credits', 'unpriced'] as const)(
+    'removes %s before baseline, pins and explicit retries; never escapes to another tier',
+    async (reason) => {
+      const s = fixture();
+      s.profile.coldCreditCapUsd = 0;
+      const restriction =
+        reason === 'excluded' || reason === 'recovery-only'
+          ? { autoUse: { balanced: reason } }
+          : { billing: 'credits' as const };
+      if (reason === 'unpriced')
+        for (const target of s.models) target.cost.input = 0;
+      s.modelsByName.alias = { model: 'test/primary', ...restriction };
+      s.modelsByName.alt = { model: 'test/fallback', ...restriction };
+      s.state.pinnedTierByProfile.balanced = 'medium';
+      expect((await s.turn()).stopReason).toBe('error');
+      delete s.state.pinnedTierByProfile.balanced;
+      s.config.maxSessionBudget = 0;
+      expect((await s.turn()).model).toBe('small');
+      expect(
+        s
+          .snapshot()
+          .input.candidates.every((candidate) => candidate.tier !== 'medium'),
+      ).toBe(true);
+      expect(s.classify).not.toHaveBeenCalled();
+      delete s.modelsByName.alias;
+      s.delegate.mockReturnValueOnce(failure());
+      expect((await s.turn()).stopReason).toBe('error');
+      expect(s.delegate.mock.calls.map(([target]) => target.id)).toEqual([
+        'small',
+        'primary',
+      ]);
+    },
+  );
+
+  it('does not transfer Auto-only restrictions to live Shadow dispatch', async () => {
+    const s = fixture('shadow');
+    required(s.modelsByName.primary).autoUse = { balanced: 'excluded' };
+    s.state.pinnedTierByProfile.balanced = 'medium';
+    expect((await s.turn()).model).toBe('primary');
+    expect(s.snapshot().result.shadow).toEqual({
+      proposedId: s.route('primary').id,
+      reason: 'excluded',
+    });
+  });
+
+  it.each([
+    'history',
+    'excluded',
+    'price',
+    'identity',
+    'mode',
+    'config',
+  ] as const)(
+    'rechecks %s before the next explicit attempt following a failed delegate',
+    async (boundary) => {
+      const s = fixture();
+      s.history.messages.push(message());
+      s.state.pinnedTierByProfile.balanced = 'medium';
+      s.profile.coldCreditCapUsd = 0;
+      s.delegate.mockImplementationOnce(() => {
+        const backup = required(s.modelsByName.backup);
+        if (boundary === 'history') backup.requiresOwnHistory = true;
+        if (boundary === 'excluded') backup.autoUse = { balanced: 'excluded' };
+        if (boundary === 'price') backup.billing = 'credits';
+        if (boundary === 'identity')
+          s.registry.find = (_provider, id) => model(id, { provider: 'other' });
+        if (boundary === 'mode') s.state.modeOverride = 'cost';
+        if (boundary === 'config')
+          s.state.currentConfig = structuredClone(s.config);
+        return failure();
+      });
+      expect((await s.turn()).stopReason).not.toBe('stop');
+      expect(s.delegate).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('rechecks the primary at the dispatch boundary and admits only an explicit permitted fallback', async () => {
+    const s = fixture();
+    s.actions.beginRequest.mockReturnValue(({ stage }) => {
+      if (stage === 'generating')
+        required(s.modelsByName.primary).autoUse = { balanced: 'excluded' };
+    });
+    expect((await s.turn()).model).toBe('fallback');
+    expect(s.delegate).toHaveBeenCalledOnce();
+    expect(s.decision().thinking).toBe('low');
+  });
+
+  it('learns the actual fallback effort, drops ballots on substitution and respects quota on the next matrix', async () => {
+    const s = fixture();
+    await s.turn();
+    s.answer.tier = 'high';
+    s.delegate.mockReturnValueOnce(
+      events({
+        type: 'error',
+        reason: 'error',
+        error: message({ stopReason: 'error', errorMessage: '503 capacity' }),
+      }),
+    );
+    expect((await s.turn()).model).toBe('fallback');
+    expect(s.decision()).toMatchObject({
+      isFallback: true,
+      thinking: 'low',
+      generation: { delegatedThinking: 'low', attempts: 2 },
+    });
+    expect(s.snapshot().result.servedId).toBe(s.route('primary').id);
+    expect(s.snapshot().result.reason).toBe('votes');
+    expect(s.delegate.mock.calls.at(-1)?.[2]?.reasoning).toBe('low');
+    await s.turn();
+    expect(s.snapshot().input.votes).toBeUndefined();
+    expect(
+      s.snapshot().routes.some((route) => route.pair.model === 'test/primary'),
+    ).toBe(false);
+    expect(s.route('fallback')).toMatchObject({
+      pair: { thinking: 'low' },
+      cache: { condition: 'recent', readTokens: 1 },
+    });
+    expect(s.snapshot().input.incumbentId).toBe(s.route('fallback').id);
+    expect(s.snapshot().input.dwellRequests).toBe(1);
+  });
+
+  it('prices evidence only within one comparable series and applies the configured return rule', async () => {
+    const s = fixture();
+    const primary = required(s.modelsByName.primary);
+    const small = required(s.modelsByName.small);
+    const sample = {
+      score: 2,
+      date: '2025-01-01',
+      source: 'local' as const,
+      confidence: 1,
+      outputScale: 2,
+    };
+    primary.capability = undefined;
+    small.capability = undefined;
+    primary.evidence = { medium: sample };
+    small.evidence = { low: { ...sample, score: 1, outputScale: 6 } };
+    primary.cache = { mode: 'explicit', lookbackRequests: 0 };
+    s.profile.switchPolicy = { returnRule: 'apply' };
+    const reply = message();
+    Object.assign(reply.usage, {
+      cacheWrite: 100,
+      input: 1,
+      output: 10,
+      totalTokens: 111,
+    });
+    s.delegate.mockReturnValueOnce(
+      events({ type: 'done', reason: 'stop', message: reply }),
+    );
+    await s.turn();
+    await s.turn();
+    const comparison = required(s.route('small').comparison);
+    expect(comparison.stay.outputTokens).toBe(10);
+    expect(comparison.move.outputTokens).toBe(30);
+    expect(comparison.returnPenaltyUsd).toBeGreaterThan(0);
+    expect(comparison.appliedSwitchUsd).toBeCloseTo(
+      comparison.move.upperUsd + required(comparison.returnPenaltyUsd),
+      10,
+    );
+  });
+
+  it('admits recovery-only on an actual repeated failure, not an ordinary retry or a pin', async () => {
+    const s = fixture();
+    s.profile.baselineTier = 'low';
+    required(s.modelsByName.primary).autoUse = { balanced: 'recovery-only' };
+    delete required(s.profile.medium).fallbacks;
+    const context = userContext();
+    for (const [index, toolName] of ['read', 'edit', 'read'].entries())
+      context.messages.push({
+        role: 'toolResult',
+        toolName,
+        toolCallId: String(index),
+        isError: toolName === 'read',
+        timestamp: index + 2,
+        content: [{ type: 'text', text: 'same failure' }],
+      });
+    const { result } = await consume(s.stream(context));
+    expect(result.model).toBe('primary');
+    expect(s.decision().reasonCode).toBe('escalation');
+    expect(s.snapshot().input.bypass).toBe('recovery');
+    expect(s.classify).not.toHaveBeenCalled();
+  });
+
+  it('preserves signed Google history even on an invalid continuation and refuses an excluded signed model', async () => {
+    const s = fixture();
+    const context = userContext();
+    context.messages.push(
+      message({
+        api: 'google-generative-ai',
+        model: 'small',
+        stopReason: 'toolUse',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'signed',
+            name: 'read',
+            arguments: {},
+            thoughtSignature: 'local',
+          },
+        ],
+      }),
+      {
+        role: 'toolResult',
+        toolName: 'read',
+        toolCallId: 'signed',
+        content: [],
+        isError: false,
+        timestamp: 2,
+      },
+    );
+    expect((await consume(s.stream(context))).result.model).toBe('small');
+    expect(s.snapshot().input.bypass).toBe('native');
+    required(s.modelsByName.small).autoUse = { balanced: 'excluded' };
+    expect((await consume(s.stream(context))).result.stopReason).toBe('error');
+    expect(s.delegate).toHaveBeenCalledOnce();
+    expect(s.classify).not.toHaveBeenCalled();
+  });
+});
+
+const reviewLoop = () => {
+  const s = fixture();
+  required(s.config.advisor).reviewEveryRequests = 2;
+  s.history.messages.push(...userContext().messages);
+  s.delegate.mockImplementation((target) =>
+    events({
+      type: 'done',
+      reason: 'toolUse',
+      message: message({
+        model: target.id,
+        stopReason: 'toolUse',
+        content: [
+          {
+            type: 'toolCall',
+            name: 'read',
+            id: `id-${s.history.messages.length}`,
+            arguments: {},
+          },
+        ],
+      }),
+    }),
+  );
+  const advance = async () => {
+    const id = `id-${s.history.messages.length}`;
+    const { result } = await consume(s.stream(s.history));
+    if (result.stopReason === 'toolUse')
+      s.history.messages.push(result, {
+        role: 'toolResult',
+        toolName: 'read',
+        toolCallId: id,
+        content: [{ type: 'text', text: 'evidence' }],
+        isError: false,
+        timestamp: s.history.messages.length + 2,
+      });
+    return result;
+  };
+  return { ...s, advance };
+};
+
+describe('background review movement', () => {
+  it('uses one vote per accepted review, preserves it on reuse, and counts generation dwell instead of reviews', async () => {
+    const s = reviewLoop();
+    expect((await s.advance()).model).toBe('primary');
+    s.answer.tier = 'high';
+    await s.advance();
+    await s.waitForReviews(1);
+    expect((await s.advance()).model).toBe('primary');
+    expect(s.snapshot().input.dwellRequests).toBe(2);
+    expect(s.snapshot().result.reason).toBe('votes');
+    const votes = s.snapshot().result.votes;
+    expect(votes?.auto?.count).toBe(1);
+    await s.advance();
+    await s.waitForReviews(2);
+    expect(s.snapshot().input.advice).toBeUndefined();
+    expect(s.snapshot().result.votes).toEqual(votes);
+    expect((await s.advance()).model).toBe('deep');
+    expect(s.snapshot().input.dwellRequests).toBe(4);
+    expect(s.snapshot().result.votes?.auto).toBeUndefined();
+    expect(s.classify).toHaveBeenCalledTimes(3);
+    expect(s.delegate).toHaveBeenCalledTimes(5);
+  });
+
+  it('does not use an earlier review phase as progress after newer tool evidence', async () => {
+    const s = reviewLoop();
+    s.profile.switchPolicy = { minDwellRequests: 0, downgradeVotes: 1 };
+    s.answer.tier = 'high';
+    await s.advance();
+    s.answer.tier = 'low';
+    s.answer.phase = 'report';
+    await s.advance();
+    await s.waitForReviews(1);
+    expect((await s.advance()).model).toBe('deep');
+    expect(s.snapshot().input.advice?.semanticProgress).toBe(false);
+    expect(s.snapshot().result.reason).toBe('progress');
+  });
+
+  it.each(['fallback', 'failure', 'reset'] as const)(
+    'discards a review after %s rather than authorizing a later move',
+    async (outcome) => {
+      const s = reviewLoop();
+      await s.advance();
+      s.answer.tier = 'high';
+      s.answer.confidence = 0.99;
+      if (outcome !== 'reset') s.delegate.mockReturnValueOnce(failure());
+      if (outcome === 'failure') s.delegate.mockReturnValueOnce(failure());
+      const second = await s.advance();
+      if (outcome === 'failure') expect(second.stopReason).toBe('error');
+      else await s.waitForReviews(1);
+      if (outcome === 'reset') required(s.state.resetProviderLearning)();
+      expect((await s.advance()).model).toBe(
+        outcome === 'fallback' ? 'fallback' : 'primary',
+      );
+      expect(s.snapshot().input.advice).toBeUndefined();
+      expect(s.classify).toHaveBeenCalledTimes(2);
+    },
+  );
+});
+
+it('reprices a warm credit target after its TTL expires before final dispatch', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const s = fixture();
+  s.state.pinnedTierByProfile.balanced = 'medium';
+  s.profile.coldCreditCapUsd = 0.00005;
+  required(s.modelsByName.primary).billing = 'credits';
+  expect((await s.turn('a')).model).toBe('primary');
+  s.actions.beginRequest.mockReturnValue(({ stage }) => {
+    if (stage === 'selected') vi.setSystemTime(Date.now() + 10_000);
+  });
+  expect((await s.turn('a'.repeat(400))).model).toBe('fallback');
+  expect(s.route('primary').cache?.condition).toBe('recent');
+  expect(s.delegate.mock.calls.map(([target]) => target.id)).toEqual([
+    'primary',
+    'fallback',
+  ]);
+  expect(s.decision().generation?.attempts).toBe(1);
+});
+
+it('rejects advice if a new ranked cell appears during the sole classifier operation', async () => {
+  const s = fixture();
+  required(s.modelsByName.small).capability = { low: 3 };
+  const small = required(s.models.find((model) => model.id === 'small'));
+  small.input = ['image'];
+  const classify = required(s.classify.getMockImplementation());
+  s.classify.mockImplementationOnce(async (...args) => {
+    small.input = ['text'];
+    return classify(...args);
+  });
+  expect((await s.turn()).model).toBe('primary');
+  expect(s.decision().advisor).toBe('classifier-fallback');
+  expect(s.classify).toHaveBeenCalledOnce();
+  expect(s.snapshot().input.advice).toBeUndefined();
+});
