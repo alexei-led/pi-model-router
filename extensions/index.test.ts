@@ -16,6 +16,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as commands from './commands';
 import routerExtension from './index';
 import { routerReplay } from './observability/replay';
+import { isRouterPersistedState } from './state';
 import {
   done,
   events,
@@ -981,6 +982,7 @@ describe('index.ts (orchestrator)', () => {
     'reload',
     'compact',
     'shutdown',
+    'tree',
     'branch',
     'foreign',
   ])(
@@ -1004,13 +1006,22 @@ describe('index.ts (orchestrator)', () => {
           currentConfig: structuredClone(s.state.currentConfig),
         });
       if (boundary === 'reload') await s.run('reload');
-      if (boundary === 'compact' || boundary === 'shutdown')
+      if (
+        boundary === 'compact' ||
+        boundary === 'shutdown' ||
+        boundary === 'tree'
+      )
         await s.emit(`session_${boundary}`);
       if (boundary === 'branch') s.native.branch = ['sibling'];
       if (boundary === 'foreign') s.native.owner = 'foreign';
       stream.push({ type: 'done', reason: 'stop', message: message() });
       stream.end();
-      await pending;
+      const result = await pending;
+      if (boundary === 'tree') {
+        expect(result.stopReason).toBe('aborted');
+        expect(s.state.accumulatedCost).toBe(0);
+        expect(s.state.lastDecision).toBeUndefined();
+      }
       expect(s.save).toThrow('No router replay');
       expect(existsSync(s.path)).toBe(false);
       if (boundary !== 'foreign') expect(s.state.replaySize).toBe(0);
@@ -1066,6 +1077,255 @@ describe('index.ts (orchestrator)', () => {
       routerReplay.compare(readFileSync(s.path, 'utf8')).steps[0]?.interventions
         .modelMismatch,
     ).toBe(false);
+  });
+
+  const treeFixture = async () => {
+    const session = await replayFixture();
+    const messages = session.ctx.sessionManager.getBranch;
+    const snapshot = () => {
+      const saved: unknown = mockPi.appendEntry.mock.calls.at(-1)?.[1];
+      if (!isRouterPersistedState(saved)) throw new Error('Missing snapshot');
+      return saved;
+    };
+    const visit = async (...snapshots: unknown[]) => {
+      session.ctx.sessionManager.getBranch = () => [
+        ...messages(),
+        ...snapshots.map((data) => ({
+          type: 'custom',
+          customType: 'router-state',
+          data,
+        })),
+      ];
+      const writes = mockPi.appendEntry.mock.calls.length;
+      const switches = mockPi.setModel.mock.calls.length;
+      const thinking = mockPi.setThinkingLevel.mock.calls.length;
+      await session.emit('session_tree');
+      expect(mockPi.appendEntry).toHaveBeenCalledTimes(writes);
+      expect(mockPi.setModel).toHaveBeenCalledTimes(switches);
+      expect(mockPi.setThinkingLevel).toHaveBeenCalledTimes(thinking);
+    };
+    return { ...session, snapshot, visit };
+  };
+
+  it('restores tree controls and cost in both directions before refreshing the strip or dispatching', async () => {
+    const s = await treeFixture();
+    s.state.currentConfig.maxSessionBudget = 0.01;
+    const clean = s.snapshot();
+    s.state.lastNonRouterModel = 'openai/previous';
+    await s.run('thinking low');
+    await s.run('mode cost');
+    await s.run('widget');
+    await s.run('log on');
+    await s.send();
+    const spent = s.snapshot();
+    await s.run('pin high');
+    const pinned = s.snapshot();
+    expect(pinned).toMatchObject({
+      pinTier: 'high',
+      accumulatedCost: 0.01,
+      debugEnabled: true,
+    });
+    const status = vi.spyOn(ui, 'updateRouterUIStrip');
+    try {
+      await s.visit(
+        pinned,
+        clean,
+        { ...pinned, ownerSessionId: 'foreign' },
+        { ...pinned, accumulatedCost: -1 },
+      );
+      expect(status.mock.calls.at(-1)?.[1]).toMatchObject({
+        controls: { pin: 'auto', thinkingMedium: undefined },
+        loggingEnabled: false,
+        mode: { mode: 'balanced', source: 'default' },
+        accumulatedCost: 0,
+        actual: undefined,
+      });
+      expect(status.mock.calls.at(-1)?.[2].widgetEnabled).toBe(true);
+      expect(s.state.lastNonRouterModel).toBeUndefined();
+      await s.send('maxthink fresh');
+      expect(s.state.lastDecision).toMatchObject({
+        tier: 'high',
+        isBudgetForced: false,
+      });
+      expect(s.state.replaySize).toBe(0);
+      expect(s.snapshot()).toMatchObject({
+        pinByProfile: {},
+        thinkingByProfile: {},
+        debugHistory: [],
+        accumulatedCost: 0.01,
+      });
+
+      await s.visit(clean, spent);
+      expect(status.mock.calls.at(-1)?.[1]).toMatchObject({
+        controls: { pin: 'auto', thinkingMedium: 'low' },
+        loggingEnabled: true,
+        mode: { mode: 'cost', source: 'session' },
+        accumulatedCost: 0.01,
+        actual: { model: 'gpt-4o-mini' },
+      });
+      expect(status.mock.calls.at(-1)?.[2].widgetEnabled).toBe(false);
+      expect(s.state.lastNonRouterModel).toBe('openai/previous');
+      expect(s.state.replaySize).toBe(0);
+      await s.send('maxthink over budget');
+      expect(s.state.lastDecision).toMatchObject({
+        tier: 'medium',
+        thinking: 'low',
+        isBudgetForced: true,
+      });
+      expect(s.state.replaySize).toBe(1);
+      expect(s.snapshot().accumulatedCost).toBe(0.02);
+      expect(s.snapshot().debugHistory).toHaveLength(2);
+
+      await s.visit(pinned);
+      expect(status.mock.calls.at(-1)?.[1].controls.pin).toBe('high');
+      expect(s.state.replaySize).toBe(0);
+      await s.send();
+      expect(s.state.lastDecision).toMatchObject({
+        tier: 'high',
+        thinking: 'low',
+        reasonCode: 'pinned',
+      });
+    } finally {
+      status.mockRestore();
+    }
+  });
+
+  it.each(['empty', 'foreign', 'unowned', 'malformed', 'sparse'] as const)(
+    'resets all profiles and uses defaults for the %s tree destination',
+    async (target) => {
+      const s = await treeFixture();
+      await s.run('pin high');
+      await s.run('thinking low');
+      await s.run('mode quality');
+      await s.run('widget');
+      await s.run('log on');
+      await s.send();
+      const outgoing = s.snapshot();
+      const targets = {
+        empty: [],
+        foreign: [{ ...outgoing, ownerSessionId: 'foreign' }],
+        unowned: [{ ...outgoing, ownerSessionId: undefined }],
+        malformed: [{ ...outgoing, widgetEnabled: 'no' }],
+        sparse: [
+          {
+            ownerSessionId: s.native.owner,
+            enabled: true,
+            selectedProfile: 'balanced',
+            timestamp: 1,
+          },
+        ],
+      };
+      await s.visit(...targets[target]);
+      expect(s.state.pinnedTierByProfile).toEqual({});
+      expect(s.state.thinkingByProfile).toEqual({});
+      expect(s.state.modeOverride).toBeUndefined();
+      expect(s.state.widgetEnabled).toBe(true);
+      expect(s.state.debugEnabled).toBe(false);
+      expect(s.state.accumulatedCost).toBe(0);
+      expect(s.state.lastDecision).toBeUndefined();
+      await s.send();
+      expect(s.state.replaySize).toBe(0);
+      expect(s.state.debugHistory).toEqual([]);
+      expect(s.state.lastDecision).toMatchObject({
+        tier: 'medium',
+        thinking: 'medium',
+      });
+    },
+  );
+
+  it('keeps Pi’s active model on tree changes and scopes legacy pins to the saved profile', async () => {
+    const s = await treeFixture();
+    const saved = {
+      ...s.snapshot(),
+      enabled: false,
+      selectedProfile: 'alternate',
+      pinTier: 'high',
+      thinkingByProfile: { alternate: { high: 'low' } },
+    };
+    await s.visit(saved);
+    expect(s.state.routerEnabled).toBe(true);
+    expect(s.state.selectedProfile).toBe('balanced');
+    expect(s.state.pinnedTierByProfile).toEqual({ alternate: 'high' });
+    await s.send();
+    expect(s.state.lastDecision?.tier).toBe('medium');
+    s.ctx.model = { provider: 'router', id: 'alternate' };
+    await s.visit(saved);
+    expect(s.state.selectedProfile).toBe('alternate');
+    expect(s.state.thinkingByProfile).toEqual(saved.thinkingByProfile);
+    expect(s.state.thinkingByProfile.alternate).not.toBe(
+      saved.thinkingByProfile.alternate,
+    );
+    s.ctx.model = { provider: 'router', id: 'removed' };
+    await s.visit({
+      ...saved,
+      enabled: true,
+      selectedProfile: 'removed',
+      thinkingByProfile: {},
+    });
+    expect(s.state.routerEnabled).toBe(false);
+    expect(s.state.selectedProfile).toBeUndefined();
+    expect(s.state.pinnedTierByProfile).toEqual({});
+    expect(s.state.thinkingByProfile).toEqual({});
+    s.ctx.model = { provider: 'openai', id: 'current' };
+    await s.visit({ ...saved, enabled: true });
+    expect(s.state.routerEnabled).toBe(false);
+    expect(s.state.lastNonRouterModel).toBe('openai/current');
+    mockPi.setModel.mockClear();
+    await s.emit('turn_end');
+    expect(mockPi.setModel).not.toHaveBeenCalled();
+    expect(s.snapshot().enabled).toBe(false);
+  });
+
+  it('uses configured logging only when the tree destination has no saved preference', async () => {
+    const s = await treeFixture();
+    const disabled = s.snapshot();
+    s.state.currentConfig.debug = true;
+    await s.visit();
+    await s.send();
+    expect(s.state.replaySize).toBe(1);
+    await s.visit(disabled);
+    await s.send();
+    expect(s.state.replaySize).toBe(0);
+    expect(s.state.debugHistory).toEqual([]);
+    delete s.state.currentConfig.debug;
+    await s.run('log on');
+    await s.visit();
+    expect(s.state.debugEnabled).toBe(false);
+  });
+
+  it('does not finish a stale session restore over a newer tree selection', async () => {
+    const s = await treeFixture();
+    await s.visit({
+      ...s.snapshot(),
+      selectedProfile: 'alternate',
+      pinTier: 'high',
+    });
+    const resuming = s.emit('session_start', 'resume');
+    await s.visit();
+    await resuming;
+    expect(s.state.selectedProfile).toBe('balanced');
+    expect(s.state.pinnedTierByProfile).toEqual({});
+    expect(mockPi.appendEntry).toHaveBeenCalledOnce();
+    expect(mockPi.setModel).toHaveBeenCalledOnce();
+  });
+
+  it('does not persist an outgoing profile switch after tree navigation or suppress the next effort selection', async () => {
+    const s = await treeFixture();
+    const switchResult = Promise.withResolvers<boolean>();
+    mockPi.setModel.mockReturnValueOnce(switchResult.promise);
+    const switching = s.run('profile alternate');
+    expect(mockPi.setModel).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'alternate' }),
+    );
+    mockPi.appendEntry.mockClear();
+    await s.visit();
+    switchResult.resolve(true);
+    await switching;
+    expect(mockPi.appendEntry).not.toHaveBeenCalled();
+    expect(s.state.selectedProfile).toBe('balanced');
+    for (const handler of handlersFor('thinking_level_select'))
+      await handler({ level: 'low', previousLevel: 'medium' }, s.ctx);
+    expect(s.snapshot().thinkingByProfile?.balanced?.high).toBe('low');
   });
 
   it('refreshes the strip on tree navigation without waiting for another generation', async () => {
