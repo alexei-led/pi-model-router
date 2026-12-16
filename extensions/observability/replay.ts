@@ -1,10 +1,13 @@
 import { closeSync, openSync, writeFileSync } from 'node:fs';
 import { isObjectRecord } from '../domain';
+import type { EngineCandidate } from '../engine/candidates';
 import type { Ballot } from '../engine/movement';
 import {
   type EngineChoice,
   type EngineInput,
+  engineRoutes,
   selectEngineRoute,
+  validEngineMatrix,
 } from '../engine/selection';
 import type { EngineSnapshot } from '../engine/snapshot';
 import {
@@ -54,6 +57,7 @@ const capture = (
   const { candidates, incumbentId, policy, advice, scope } = input;
   if (
     !boundedMatrix(candidates) ||
+    (input.fallbackIncumbent && !validEngineMatrix(input)) ||
     (policy !== undefined && !isObjectRecord(policy)) ||
     typeof scope !== 'string' ||
     !scope ||
@@ -62,20 +66,39 @@ const capture = (
     return;
   const ids = new Map<string, string>();
   const primaries = new Map<string, string>();
-  for (const { id, primaryId, autoUse } of candidates) {
+  const project = (c: EngineCandidate): EngineCandidate => {
     if (
-      (autoUse !== undefined && !isObjectRecord(autoUse)) ||
-      typeof id !== 'string' ||
-      !id ||
-      ids.has(id) ||
-      typeof primaryId !== 'string' ||
-      !primaryId
+      (c.autoUse !== undefined && !isObjectRecord(c.autoUse)) ||
+      typeof c.id !== 'string' ||
+      !c.id ||
+      ids.has(c.id) ||
+      typeof c.primaryId !== 'string' ||
+      !c.primaryId
     )
-      return;
-    ids.set(id, `c${ids.size}`);
-    if (!primaries.has(primaryId))
-      primaries.set(primaryId, `p${primaries.size}`);
-  }
+      throw invalid();
+    const id = `c${ids.size}`;
+    const primaryId = primaries.get(c.primaryId) ?? `p${primaries.size}`;
+    ids.set(c.id, id);
+    primaries.set(c.primaryId, primaryId);
+    return {
+      id,
+      primaryId,
+      tier: c.tier,
+      cell: c.cell,
+      activityEligible: c.activityEligible,
+      score: c.score,
+      billing: c.billing,
+      quotaHeld: c.quotaHeld,
+      warm: c.warm,
+      coldFirstUsd: c.coldFirstUsd,
+      horizonUpperUsd: c.horizonUpperUsd,
+      horizonDeltaUsd: c.horizonDeltaUsd,
+      autoUse: autoUse(c.autoUse),
+    };
+  };
+  const cells = Array.from(candidates, project);
+  const fallbackIncumbent =
+    input.fallbackIncumbent && project(input.fallbackIncumbent);
   const selectedId = result.servedId && ids.get(result.servedId);
   if (!selectedId) return;
   const votes =
@@ -138,20 +161,8 @@ const capture = (
         table: ballot(votes.table),
         auto: ballot(votes.auto),
       },
-      candidates: Array.from(candidates, (c) => ({
-        id: ids.get(c.id) ?? '',
-        primaryId: primaries.get(c.primaryId) ?? '',
-        tier: c.tier,
-        cell: c.cell,
-        score: c.score,
-        billing: c.billing,
-        quotaHeld: c.quotaHeld,
-        warm: c.warm,
-        coldFirstUsd: c.coldFirstUsd,
-        horizonUpperUsd: c.horizonUpperUsd,
-        horizonDeltaUsd: c.horizonDeltaUsd,
-        autoUse: autoUse(c.autoUse),
-      })),
+      candidates: cells,
+      fallbackIncumbent,
     },
   };
   return isCapture(row) ? row : undefined;
@@ -195,11 +206,12 @@ const decide = (facts: Capture['input'], alternative: Alternative) => {
     votes: facts.votes && { ...facts.votes, scope },
   };
   const result = selectEngineRoute(input);
+  const routes = engineRoutes(input);
   return {
     engine: result.engine,
     mode: input.mode,
-    ...choice(result, input.candidates),
-    shadow: result.shadow && choice(result.shadow, input.candidates),
+    ...choice(result, routes),
+    shadow: result.shadow && choice(result.shadow, routes),
   };
 };
 
@@ -223,7 +235,7 @@ const compare = (text: string, alternative: unknown = {}) => {
       }) => {
         const baseline = decide(input, {});
         const changed = decide(input, alternative);
-        const candidates = input.candidates;
+        const candidates = engineRoutes(input);
         return {
           selectedId,
           matchesRecorded: baseline.servedId === selectedId,

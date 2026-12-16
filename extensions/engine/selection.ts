@@ -27,6 +27,8 @@ export interface EngineInput extends MovementContext {
   /** D1 result after the existing Table selector and mandatory safeguards. */
   tableId: string;
   candidates: readonly EngineCandidate[];
+  /** Stay-only attempt for a validated incumbent or a direct Table continuation. */
+  fallbackIncumbent?: EngineCandidate | undefined;
   incumbentId?: string | undefined;
   coldCreditCapUsd?: number | undefined;
   continuing: boolean;
@@ -70,18 +72,57 @@ export interface EngineDecision extends EngineChoice {
   demand?: number;
 }
 
-const validMatrix = (candidates: readonly EngineCandidate[]): boolean => {
+/** All references for display and identity lookup, not the ranking pool. */
+export const engineRoutes = ({
+  candidates,
+  fallbackIncumbent,
+}: Pick<
+  EngineInput,
+  'candidates' | 'fallbackIncumbent'
+>): readonly EngineCandidate[] =>
+  fallbackIncumbent ? [...candidates, fallbackIncumbent] : candidates;
+
+export const validEngineMatrix = (
+  input: Omit<EngineInput, 'scope' | 'votes'> & {
+    votes?: Omit<EngineVotes, 'scope'> | undefined;
+  },
+): boolean => {
+  const { candidates, fallbackIncumbent: fallback, incumbentId } = input;
   if (candidates.length > ROUTER_TIERS.length * (ROUTER_ACTIVITIES.length + 1))
     return false;
   const ids = new Set<string>();
   const cells = new Set<string>();
-  for (const { id, primaryId, tier, cell } of candidates) {
+  const resolved = candidates[0]?.activityEligible !== undefined;
+  const destinations = new Set<string>();
+  for (const { id, primaryId, tier, cell, activityEligible } of candidates) {
     const key = `${tier}:${cell ?? ''}`;
     if (!id || !primaryId || ids.has(id) || cells.has(key)) return false;
+    if ((activityEligible !== undefined) !== resolved) return false;
+    if (activityEligible) {
+      if (destinations.has(tier)) return false;
+      destinations.add(tier);
+    }
     ids.add(id);
     cells.add(key);
   }
-  return true;
+  if (!fallback) return true;
+  const source = candidates.find(
+    (c) => c.tier === fallback.tier && c.cell === fallback.cell,
+  );
+  return (
+    !!source &&
+    !!fallback.id &&
+    (input.continuing
+      ? fallback.id === incumbentId
+      : fallback.id === input.tableId &&
+        incumbentId === undefined &&
+        input.votes === undefined &&
+        input.dwellRequests === 0) &&
+    !ids.has(fallback.id) &&
+    !!fallback.primaryId &&
+    fallback.primaryId !== source.primaryId &&
+    fallback.activityEligible === source.activityEligible
+  );
 };
 
 interface Proposal {
@@ -103,7 +144,7 @@ const select = (
       : c.quotaHeld
         ? 'quota-held'
         : undefined;
-  const allowed = input.candidates.filter((c) => !restriction(c));
+  const allowed = engineRoutes(input).filter((c) => !restriction(c));
   const fresh = !stale && !bypass && advice;
   const pool = fresh && auto ? activityPool(allowed, fresh.activity) : allowed;
   const incumbent = input.continuing
@@ -134,7 +175,12 @@ const select = (
     };
   }
   const ranked = auto
-    ? rankCandidates(pool, mode, tierDemand(fresh.tier), incumbent?.id)
+    ? rankCandidates(
+        pool.filter((c) => c !== input.fallbackIncumbent),
+        mode,
+        tierDemand(fresh.tier),
+        incumbent?.id,
+      )
     : undefined;
   const target = ranked ?? permittedTable ?? (auto ? incumbent : undefined);
   if (!target) return rejected();
@@ -162,9 +208,9 @@ const select = (
 /** Commit returned votes only for a current successful terminal result. Discard
  * them on a different actual attempt; neither proposals nor Shadow are outcomes. */
 export const selectEngineRoute = (input: EngineInput): EngineDecision => {
-  const { engine = 'table', candidates, scope, advice, bypass } = input;
-  if (!validMatrix(candidates)) return { engine, reason: 'invalid-matrix' };
-  const table = candidates.find((c) => c.id === input.tableId);
+  const { engine = 'table', scope, advice, bypass } = input;
+  if (!validEngineMatrix(input)) return { engine, reason: 'invalid-matrix' };
+  const table = engineRoutes(input).find((c) => c.id === input.tableId);
   if (!table) return { engine, reason: 'invalid-matrix' };
   const prior =
     input.continuing && input.votes?.scope === scope ? input.votes : undefined;

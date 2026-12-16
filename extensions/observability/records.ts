@@ -1,6 +1,11 @@
 import { isObjectRecord, isRouterTier, isThinkingLevel } from '../domain';
 import type { CacheLoss } from '../economics/cache';
-import type { EngineChoice, EngineInput } from '../engine/selection';
+import {
+  type EngineChoice,
+  type EngineInput,
+  engineRoutes,
+  validEngineMatrix,
+} from '../engine/selection';
 import {
   type Billing,
   ROUTER_ACTIVITIES,
@@ -91,9 +96,12 @@ const projectEngine = (decision: RoutingDecision) => {
     !isObjectRecord(input) ||
     !isObjectRecord(result) ||
     !Array.isArray(routes) ||
-    routes.length > maxCandidates ||
     !Array.isArray(input.candidates) ||
-    input.candidates.length > maxCandidates
+    input.candidates.length > maxCandidates ||
+    routes.length >
+      input.candidates.length + (input.fallbackIncumbent ? 1 : 0) ||
+    (input.fallbackIncumbent &&
+      (!input.candidates.every(isObjectRecord) || !validEngineMatrix(input)))
   )
     return;
   const pairFor = (id?: string) => {
@@ -109,7 +117,7 @@ const projectEngine = (decision: RoutingDecision) => {
   };
   const selected = pairFor(result.servedId);
   if (!selected) return;
-  const candidate = input.candidates.find(
+  const candidate = engineRoutes(input).find(
     (entry) => entry?.id === result.servedId,
   );
   const alternative = pairFor(result.shadow?.servedId);

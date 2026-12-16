@@ -8,7 +8,13 @@ import {
   snapshotDecision,
 } from '../state';
 import { required } from '../test/fixtures';
-import type { GenerationDiagnostics, RoutingDecision } from '../types';
+import {
+  type GenerationDiagnostics,
+  ROUTER_ACTIVITIES,
+  ROUTER_TIERS,
+  type RoutingDecision,
+} from '../types';
+import { routerReplay } from './replay';
 import { aggregateDecisions } from './stats';
 
 const usage: GenerationDiagnostics = {
@@ -154,6 +160,56 @@ describe('records.ts branch observations', () => {
     });
     required(engine.loss).tokens = 1;
     expect(saved.observation?.lossTokens).toBe(15);
+  });
+
+  it('projects a full 32-cell matrix and one validated fallback without persisting the extra identity', () => {
+    const decision = routed();
+    const stamp = required(decision.engine);
+    const input = stamp.input;
+    input.candidates = ROUTER_TIERS.flatMap((tier) =>
+      [undefined, ...ROUTER_ACTIVITIES].map((cell) => ({
+        tier,
+        cell,
+        id: `${tier}-${cell}`,
+        primaryId: tier,
+        activityEligible: cell === undefined,
+      })),
+    );
+    input.fallbackIncumbent = {
+      id: input.tableId,
+      primaryId: 'secret-fallback',
+      tier: 'medium',
+      billing: 'plan',
+      activityEligible: true,
+    };
+    stamp.result = selectEngineRoute(input);
+    stamp.routes = [
+      ...input.candidates.map(({ id, tier }) => ({
+        id,
+        pair: { tier, model: 'secret/model', thinking: decision.thinking },
+      })),
+      required(stamp.routes[0]),
+    ];
+    expect(stamp.routes).toHaveLength(33);
+    const saved = snapshotDecision(decision);
+    expect(saved.observation).toMatchObject({
+      selectionMatched: true,
+      selectedBilling: 'plan',
+      shadowAgrees: true,
+    });
+    expect(JSON.stringify(saved)).not.toContain('secret');
+    const recorder = routerReplay.createRecorder();
+    expect(recorder.record(stamp, decision)).toBe(true);
+    expect(routerReplay.compare(recorder.encode()).steps[0]).toMatchObject({
+      matchesRecorded: true,
+      selectedId: 'c32',
+      unknown: { prices: 33, billing: 32 },
+    });
+    input.fallbackIncumbent.primaryId = 'medium';
+    expect(snapshotDecision(decision).observation).toBeUndefined();
+    expect(recorder.record(stamp, decision)).toBe(false);
+    delete input.fallbackIncumbent;
+    expect(snapshotDecision(decision).observation).toBeUndefined();
   });
 
   it('bounds saved history without dropping the last decision or rewriting earlier snapshots', () => {

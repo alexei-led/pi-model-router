@@ -420,6 +420,41 @@ export interface RouteMatrix {
   readonly meaningfulActivities: boolean;
 }
 
+/** Resolve accepted intent without weakening an undeclared ops floor to generic. */
+export const planForActivity = (
+  profile: RouterProfile,
+  matrix: RouteMatrix,
+  tier: RouterTier,
+  activity: RoutePlan['cell'],
+  protectOps = false,
+): RoutePlan | undefined => {
+  const specific = matrix.plans.find(
+    (entry) => entry.tier === tier && entry.cell === activity,
+  );
+  if (specific) return specific;
+  const retainedOps =
+    protectOps &&
+    activity &&
+    !profile.activityResets?.[activity]?.includes(tier) &&
+    !profile.activities?.[activity]?.[tier]
+      ? matrix.plans.find(
+          (entry) => entry.tier === tier && entry.cell === 'ops',
+        )
+      : undefined;
+  return (
+    retainedOps ??
+    matrix.plans.find((entry) => entry.tier === tier && !entry.cell)
+  );
+};
+
+export const activityForPlan = (
+  { activityPreference, activity }: RoutingDecision,
+  plan: RoutePlan,
+): RoutingDecision['activity'] =>
+  activityPreference && plan.cell === 'ops'
+    ? 'ops'
+    : (activityPreference ?? activity);
+
 export const planBehaviorKey = (plan: RoutePlan): string =>
   JSON.stringify(plan.attempts.map(({ model, thinking }) => [model, thinking]));
 

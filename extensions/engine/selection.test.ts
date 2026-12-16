@@ -214,6 +214,73 @@ describe('selectEngineRoute', () => {
     );
   });
 
+  it('uses resolved destinations for Auto and Shadow without changing Table or admitting a different incumbent cell', () => {
+    const generic = { ...a, activityEligible: true };
+    const ops = { ...b, cell: 'ops' as const, activityEligible: true };
+    const other = {
+      ...generic,
+      id: 'other',
+      primaryId: 'other',
+      cell: 'ops' as const,
+      activityEligible: false,
+      horizonUpperUsd: 0,
+    };
+    const request = {
+      tableId: ops.id,
+      candidates: [generic, ops, other],
+      advice: { sequence: 1, tier: 'high' as const, activity: 'ops' as const },
+      continuing: true,
+      incumbentId: other.id,
+    };
+    expect(auto(request).servedId).toBe(generic.id);
+    expect(auto({ ...request, engine: 'shadow' })).toMatchObject({
+      servedId: ops.id,
+      shadow: { servedId: generic.id },
+    });
+    for (const invalid of [
+      { ...other, activityEligible: true },
+      { ...other, activityEligible: undefined },
+    ])
+      expect(
+        auto({ ...request, candidates: [generic, ops, invalid] }).reason,
+      ).toBe('invalid-matrix');
+  });
+
+  it('never ranks the actual fallback and never holds it when disallowed', () => {
+    const fallback = {
+      ...c,
+      id: 'f',
+      primaryId: '4',
+      score: 3,
+      billing: 'plan' as const,
+      horizonUpperUsd: 0,
+    };
+    const patch = {
+      continuing: true,
+      incumbentId: fallback.id,
+      fallbackIncumbent: fallback,
+    };
+    expect(auto(patch)).toMatchObject({
+      proposedId: b.id,
+      servedId: fallback.id,
+      reason: 'progress',
+    });
+    expect(auto({ ...patch, policy: { stability: false } }).servedId).toBe(
+      b.id,
+    );
+    for (const fallbackIncumbent of [
+      { ...fallback, quotaHeld: true },
+      { ...fallback, autoUse: { balanced: 'excluded' as const } },
+      { ...fallback, billing: 'credits' as const },
+    ]) {
+      const blocked = { ...patch, coldCreditCapUsd: 0, fallbackIncumbent };
+      expect(auto(blocked).servedId).toBe(b.id);
+      expect(
+        auto({ ...blocked, bypass: 'reuse', tableId: fallback.id }).servedId,
+      ).toBeUndefined();
+    }
+  });
+
   it('rejects stale/missing and ambiguous matrix identities before ranking', () => {
     for (const candidates of [
       [],

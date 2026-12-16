@@ -4,7 +4,7 @@ import type { EngineSnapshot } from './engine/snapshot';
 import { effectivePolicy } from './modes';
 import type { RequestEconomics } from './provider-economics';
 import { type LearningTicket, opaqueId } from './provider-learning';
-import type { RouteMatrix } from './routing';
+import { activityForPlan, planForActivity, type RouteMatrix } from './routing';
 import type {
   RoutePair,
   RoutePlan,
@@ -35,7 +35,7 @@ interface Selection {
   progressAllowed: boolean;
   economics: RequestEconomics;
   ticket: LearningTicket;
-  decisionFor: (plan: RoutePlan) => RoutingDecision;
+  decisionFor: (plan: RoutePlan, pair: RoutePair) => RoutingDecision;
 }
 
 const pairFor = ({ plan, decision }: SelectedRoute) =>
@@ -103,52 +103,73 @@ export const bindEngine = (selection: Selection) => {
   if (index >= 0) plans[index] = table.plan;
   else if (bypass === 'native') plans.push(table.plan);
   else throw new Error('No current route for the selected cell.');
-  const comparable =
+  const source =
     incumbent &&
-    plans.some(
+    plans.find(
       (plan) =>
-        plan.tier === incumbent.pair.tier &&
-        plan.cell === incumbent.cell &&
-        plan.attempts.some(
-          (pair) =>
-            pair.model === incumbent.pair.model &&
-            pair.thinking === incumbent.pair.thinking,
-        ),
+        plan.tier === incumbent.pair.tier && plan.cell === incumbent.cell,
     );
-  const routes: EngineSnapshot['routes'][number][] = [];
-  const candidates = plans.map((plan) => {
-    const pair = plan === table.plan ? tablePair : plan.attempts[0];
+  const actual =
+    incumbent &&
+    source?.attempts.find(
+      (pair) =>
+        pair.model === incumbent.pair.model &&
+        pair.thinking === incumbent.pair.thinking,
+    );
+  const preference = advice && advised.decision.activityPreference;
+  const bind = (plan: RoutePlan, pair: RoutePair) => {
     const primaryId = opaqueId([pair.model, pair.thinking]);
     const id = opaqueId([plan.tier, plan.cell, primaryId]);
+    const activity = activityForPlan(advised.decision, plan);
+    const activityEligible =
+      preference &&
+      planForActivity(profile, matrix, plan.tier, preference, true)?.id ===
+        plan.id;
     const quote = economics.quote(pair, mode, activity ?? plan.cell, {
-      compare: comparable,
+      compare: !!actual,
     });
-    routes.push({
+    const route = {
       id,
       pair: plainPair(pair),
       rating: quote?.rating,
       price: quote?.price,
       comparison: quote?.comparison,
       cache: quote?.proposed.reuse,
-    });
-    return { id, primaryId, tier: plan.tier, cell: plan.cell, ...quote?.facts };
-  });
-  const current =
-    incumbent &&
-    candidates.find(
-      (candidate) =>
-        candidate.tier === incumbent.pair.tier &&
-        candidate.cell === incumbent.cell &&
-        candidate.primaryId ===
-          opaqueId([incumbent.pair.model, incumbent.pair.thinking]),
-    );
+    };
+    const candidate = {
+      id,
+      primaryId,
+      tier: plan.tier,
+      cell: plan.cell,
+      activityEligible,
+      ...quote?.facts,
+    };
+    return { plan, pair, activity, candidate, route };
+  };
+  // A Table continuation can still target a fallback after learning was
+  // fenced. Only the cell primary competes; neither stay creates a new plan.
+  const tableRoute = bind(table.plan, tablePair);
+  const fallback =
+    tablePair !== table.plan.attempts[0]
+      ? tableRoute
+      : source && actual && actual !== source.attempts[0]
+        ? bind(source, actual)
+        : undefined;
+  const cells = plans.map((plan) =>
+    plan === table.plan && tablePair === plan.attempts[0]
+      ? tableRoute
+      : bind(plan, plan.attempts[0]),
+  );
+  const bindings = fallback ? [...cells, fallback] : cells;
+  const current = actual && bindings.find((entry) => entry.pair === actual);
   const input: EngineInput = {
     engine,
     mode,
     policy: effectivePolicy(config, mode, profile),
-    candidates,
-    tableId: candidates[plans.indexOf(table.plan)]?.id ?? '',
-    incumbentId: current?.id,
+    candidates: cells.map((entry) => entry.candidate),
+    fallbackIncumbent: fallback?.candidate,
+    tableId: tableRoute.candidate.id,
+    incumbentId: current?.candidate.id,
     continuing: !!current,
     scope: current && incumbent ? incumbent.scope : String(ticket.sequence),
     dwellRequests: current && incumbent ? incumbent.dwell : 0,
@@ -158,13 +179,16 @@ export const bindEngine = (selection: Selection) => {
     coldCreditCapUsd: profile.coldCreditCapUsd,
   };
   const result = selectEngineRoute(input);
-  const planFor = (id?: string) =>
-    plans[candidates.findIndex((candidate) => candidate.id === id)];
-  const plan = planFor(result.servedId);
-  if (!plan) throw new Error(`No eligible engine route: ${result.reason}.`);
-  const proposed = planFor(result.proposedId);
+  const served = bindings.find(
+    (entry) => entry.candidate.id === result.servedId,
+  );
+  if (!served) throw new Error(`No eligible engine route: ${result.reason}.`);
+  const { plan, pair: selectedPair } = served;
+  const proposed = bindings.find(
+    (entry) => entry.candidate.id === result.proposedId,
+  );
   const decision =
-    plan === table.plan
+    served === tableRoute
       ? { ...table.decision }
       : {
           ...advised.decision,
@@ -172,13 +196,20 @@ export const bindEngine = (selection: Selection) => {
           modeSource: undefined,
           modeLever: undefined,
           modeSourceTier: undefined,
-          ...selection.decisionFor(plan),
+          activity: served.activity,
+          ...selection.decisionFor(plan, selectedPair),
         };
-  if (proposed && proposed !== plan)
-    decision.proposedRoute = { ...plainPair(proposed.attempts[0]), activity };
-  const snapshot: EngineSnapshot = { input, result, routes };
+  if (proposed && proposed !== served)
+    decision.proposedRoute = {
+      ...plainPair(proposed.pair),
+      activity: proposed.activity,
+    };
+  const snapshot: EngineSnapshot = {
+    input,
+    result,
+    routes: bindings.map((entry) => entry.route),
+  };
   decision.engine = snapshot;
-  const selectedPair = plan === table.plan ? tablePair : plan.attempts[0];
   const votes = structuredClone(result.votes);
   const { scope, continuing } = input;
   const complete = (model: Model<Api>, message: AssistantMessage) => {

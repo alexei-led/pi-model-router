@@ -6,7 +6,12 @@ import {
 } from '../domain';
 import type { EngineCandidate } from '../engine/candidates';
 import type { Ballot } from '../engine/movement';
-import type { EngineInput, EngineVotes } from '../engine/selection';
+import {
+  type EngineInput,
+  type EngineVotes,
+  engineRoutes,
+  validEngineMatrix,
+} from '../engine/selection';
 import {
   ROUTER_ACTIVITIES,
   ROUTER_TIERS,
@@ -109,6 +114,7 @@ const isCandidate = fields<EngineCandidate>({
   primaryId: (value) => typeof value === 'string',
   tier: isRouterTier,
   cell: optional(isRouterActivity),
+  activityEligible: optional(flag),
   autoUse: optional(
     fields<NonNullable<EngineCandidate['autoUse']>>({
       cost: use,
@@ -130,23 +136,6 @@ const isCandidate = fields<EngineCandidate>({
 export const boundedMatrix = (value: unknown): value is readonly unknown[] =>
   Array.isArray(value) && value.length > 0 && value.length <= MAX_CANDIDATES;
 
-const matrix = (value: unknown): boolean => {
-  if (!boundedMatrix(value)) return false;
-  const cells = new Set<string>();
-  const primaries = new Set<string>();
-  for (const [index, candidate] of value.entries()) {
-    if (!isCandidate(candidate) || candidate.id !== `c${index}`) return false;
-    if (
-      !primaries.has(candidate.primaryId) &&
-      candidate.primaryId !== `p${primaries.size}`
-    )
-      return false;
-    primaries.add(candidate.primaryId);
-    cells.add(`${candidate.tier}:${candidate.cell ?? ''}`);
-  }
-  return cells.size === value.length;
-};
-
 const id = (value: unknown) =>
   typeof value === 'string' && /^c(?:0|[1-9]\d?)$/u.test(value);
 const ballot = optional(
@@ -160,7 +149,8 @@ const ballot = optional(
 const input = fields<Capture['input']>({
   engine,
   mode: isRouterMode,
-  candidates: matrix,
+  candidates: (value) => boundedMatrix(value) && value.every(isCandidate),
+  fallbackIncumbent: optional(isCandidate),
   tableId: id,
   continuing: flag,
   incumbentId: optional(id),
@@ -206,9 +196,20 @@ const capture = fields<Capture>({
   contextTruncated: optional(flag),
 });
 export const isCapture = (value: unknown): value is Capture => {
-  if (!capture(value)) return false;
-  const { candidates, incumbentId, tableId, continuing, votes } = value.input;
-  const known = (key: string) => candidates.some(({ id }) => id === key);
+  if (!capture(value) || !validEngineMatrix(value.input)) return false;
+  const { incumbentId, tableId, continuing, votes } = value.input;
+  const routes = engineRoutes(value.input);
+  const primaries = new Set<string>();
+  for (const [index, candidate] of routes.entries()) {
+    if (candidate.id !== `c${index}`) return false;
+    if (
+      !primaries.has(candidate.primaryId) &&
+      candidate.primaryId !== `p${primaries.size}`
+    )
+      return false;
+    primaries.add(candidate.primaryId);
+  }
+  const known = (key: string) => routes.some(({ id }) => id === key);
   if (!known(tableId) || !known(value.selectedId)) return false;
   if (!continuing) return incumbentId === undefined && votes === undefined;
   if (!incumbentId || !known(incumbentId)) return false;
