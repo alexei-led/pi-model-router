@@ -22,8 +22,10 @@ import { branchIds } from './provider-learning';
 import {
   createRouterRequestIdentity,
   prepareRouterRequest,
+  type RequestScope,
 } from './provider-request';
 import type { ProviderTurnCache } from './provider-turns';
+import { snapshotDecision } from './state';
 import type {
   EffortDirection,
   RouterConfig,
@@ -98,6 +100,7 @@ interface RouterStreamInput {
 
 interface ActiveRouterStreamInput extends RouterStreamInput {
   isCurrent: () => boolean;
+  isLatestStream: () => boolean;
 }
 
 interface PreparedStreamRequest {
@@ -182,23 +185,38 @@ const prepareStreamRequest = async (
     thinkingOverrides,
     config.maxSessionBudget,
   ]);
-  const isNativeRequestCurrent = () => {
+  const entryCount = entries.length;
+  const isNativeRequestCurrent = (scope: RequestScope = 'policy') => {
     if (
       !input.isCurrent() ||
-      state.engineRevision !== engineRevision ||
+      (scope === 'completion' && !input.isLatestStream()) ||
       !state.routerEnabled ||
-      state.selectedProfile !== model.id ||
-      controls !==
-        JSON.stringify([
-          state.pinnedTierByProfile[model.id],
-          state.thinkingByProfile[model.id],
-          state.currentConfig.maxSessionBudget,
-        ])
+      state.selectedProfile !== model.id
+    )
+      return false;
+    if (
+      scope === 'policy' &&
+      (state.engineRevision !== engineRevision ||
+        controls !==
+          JSON.stringify([
+            state.pinnedTierByProfile[model.id],
+            state.thinkingByProfile[model.id],
+            state.currentConfig.maxSessionBudget,
+          ]))
     )
       return false;
     const manager = state.lastExtensionContext?.sessionManager;
     if (owner !== manager?.getSessionId?.()) return false;
-    const current = branchIds(manager?.getBranch() ?? []);
+    const liveEntries = manager?.getBranch() ?? [];
+    if (
+      liveEntries
+        .slice(entryCount)
+        .some(
+          (entry) => entry.type === 'message' && entry.message?.role === 'user',
+        )
+    )
+      return false;
+    const current = branchIds(liveEntries);
     return branch.every((id, index) => current[index] === id);
   };
   const sessionId = owner ?? options?.sessionId;
@@ -353,19 +371,28 @@ const startStream = (input: ActiveRouterStreamInput): void => {
     let persistenceCompleted = false;
     try {
       const prepared = await prepareStreamRequest(input, (turn, config) => {
-        discardAdvice = () => cache.deleteAdvisedDecision(turn, config);
+        discardAdvice = () => {
+          if (input.isLatestStream()) cache.deleteAdvisedDecision(turn, config);
+        };
       });
       discardLearning = prepared.request.discard;
       const previousDecision = input.state.lastDecision;
       const outcome = await runGeneration(input, prepared, observe);
       generationSucceeded = outcome.generationSucceeded;
       generationAborted = outcome.generationAborted;
-      const { decision } = prepared.request;
-      if (generationAborted || !prepared.request.current()) {
+      const { decision, current, canRecordCompletion } = prepared.request;
+      if (
+        generationAborted ||
+        !canRecordCompletion() ||
+        (!generationSucceeded && !current())
+      ) {
         if (input.state.lastDecision === decision)
           input.state.lastDecision = previousDecision;
       } else {
         if (!generationSucceeded) decision.isGenerationFailed = true;
+        // A control change can snapshot the decision before the physical reply ends.
+        else if (!current())
+          input.state.lastDecision = snapshotDecision(decision);
         actions.recordDebugDecision(decision);
       }
       if (outcome.status === 'failed') {
@@ -442,9 +469,14 @@ export const startRouterProviderStream = (input: RouterStreamInput): void => {
     ownerSignal && input.options?.signal
       ? AbortSignal.any([ownerSignal, input.options.signal])
       : (ownerSignal ?? input.options?.signal);
+  // Shared classifier waiters may still finish independently; only the newest
+  // stream may publish its decision, even if controls reset learning mid-reply.
+  const isLatestStream =
+    signal?.aborted || !isCurrent() ? () => false : input.cache.beginStream();
+  const canPublish = () => isCurrent() && isLatestStream();
   const guardedActions: ProviderStreamActions = {
     persistState: () => {
-      if (isCurrent()) input.actions.persistState();
+      if (canPublish()) input.actions.persistState();
     },
     recordDebugDecision: (decision) => {
       if (isCurrent()) input.actions.recordDebugDecision(decision);
@@ -461,11 +493,11 @@ export const startRouterProviderStream = (input: RouterStreamInput): void => {
         input.actions.syncPiThinkingLevel(level);
     },
     beginRequest: (profile) => {
-      const observe = isCurrent()
+      const observe = canPublish()
         ? input.actions.beginRequest?.(profile)
         : undefined;
       return (event) => {
-        if (isCurrent()) observe?.(event);
+        if (canPublish()) observe?.(event);
       };
     },
   };
@@ -513,7 +545,7 @@ export const startRouterProviderStream = (input: RouterStreamInput): void => {
       return input.state.lastDecision;
     },
     set lastDecision(value) {
-      if (isCurrent()) input.state.lastDecision = value;
+      if (canPublish()) input.state.lastDecision = value;
     },
     get accumulatedCost() {
       return input.state.accumulatedCost;
@@ -528,6 +560,7 @@ export const startRouterProviderStream = (input: RouterStreamInput): void => {
   startStream({
     ...input,
     isCurrent,
+    isLatestStream,
     state,
     actions: guardedActions,
     options: { ...input.options, ...(signal ? { signal } : {}) },

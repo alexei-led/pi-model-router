@@ -84,10 +84,13 @@ export interface RouterRequestIdentity {
   branch: string[];
 }
 
+export type RequestScope = 'policy' | 'completion';
+
 export interface PreparedRouterRequest {
   quotaHeld: boolean;
   admitAttempt: (pair: RoutePair, model: Model<Api>) => boolean;
   current: () => boolean;
+  canRecordCompletion: () => boolean;
   complete: (model: Model<Api>, message: AssistantMessage) => void;
   discard: () => void;
   notificationIndices?: readonly number[] | undefined;
@@ -115,7 +118,7 @@ interface RequestRouteInput {
   profile: RouterProfile;
   config: RouterConfig;
   getCurrentConfig: () => RouterConfig;
-  isNativeRequestCurrent?: () => boolean;
+  isNativeRequestCurrent?: (scope?: RequestScope) => boolean;
   context: Context;
   notificationIndices?: readonly number[] | undefined;
   registry: RoutingRegistry;
@@ -1251,24 +1254,26 @@ const dispatchPolicy = (
 ) => {
   const { engineFor, engine, policyKey, basePolicy, economics, ticket } =
     routing;
-  const current = () => {
+  const isCurrent = (scope: RequestScope) => {
     try {
       return (
         !input.signal?.aborted &&
-        input.isNativeRequestCurrent?.() !== false &&
+        input.isNativeRequestCurrent?.(scope) !== false &&
         input.getCurrentConfig() === input.config &&
         input.config.profiles[input.profileName] === input.profile &&
-        engineFor() === engine &&
-        input.getCurrentMode().mode === mode
+        (scope === 'completion' ||
+          (engineFor() === engine && input.getCurrentMode().mode === mode))
       );
     } catch {
       // A torn-down host cannot authorize a retry or invalidate an emitted answer.
       return false;
     }
   };
+  const current = () => isCurrent('policy');
   return {
     ...bound,
     current,
+    canRecordCompletion: () => isCurrent('completion'),
     admitAttempt: (pair: RoutePair, model: Model<Api>) =>
       economics.admit(pair, mode, recovery, model, bound.decision.activity),
     complete: (model: Model<Api>, message: AssistantMessage) => {

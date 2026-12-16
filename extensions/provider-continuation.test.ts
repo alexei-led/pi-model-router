@@ -1,6 +1,12 @@
-import type { AssistantMessage, Context } from '@earendil-works/pi-ai';
+import {
+  type AssistantMessage,
+  type Context,
+  createAssistantMessageEventStream,
+} from '@earendil-works/pi-ai';
+import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizeConfig } from './config';
+import { snapshotDecision } from './state';
 import {
   consume,
   events,
@@ -158,4 +164,243 @@ describe('continuation after a provider hold expires', () => {
       });
     },
   );
+});
+
+const streamingReply = async (s: ReturnType<typeof fixture>) => {
+  const context = userContext();
+  const controller = new AbortController();
+  const replay = vi.fn();
+  Object.assign(s.actions, { beginReplay: () => replay });
+  const delegate = createAssistantMessageEventStream();
+  s.delegate.mockReturnValueOnce(delegate);
+  const routed = s.stream(context, controller.signal);
+  delegate.push({
+    type: 'text_delta',
+    contentIndex: 0,
+    delta: 'answer',
+    partial: message({ model: 'deep', stopReason: 'pending' }),
+  });
+  const first = await routed[Symbol.asyncIterator]().next();
+  expect(first).toMatchObject({ done: false, value: { type: 'text_delta' } });
+  expect(s.state.lastDecision).toMatchObject({
+    tier: 'high',
+    advisor: 'classifier',
+  });
+  const finish = async () => {
+    const reply = toolCall('deep', 'streamed');
+    delegate.push({ type: 'done', reason: 'toolUse', message: reply });
+    delegate.end();
+    const result = await routed.result();
+    appendResult(context, reply);
+    return result;
+  };
+  const fail = () => {
+    delegate.push({
+      type: 'error',
+      reason: 'error',
+      error: message({ model: 'deep', stopReason: 'error' }),
+    });
+    delegate.end();
+    return routed.result();
+  };
+  return { context, controller, replay, finish, fail };
+};
+
+describe('completion while controls change during streaming', () => {
+  it.each(['mode', 'engine', 'effort', 'pin', 'budget'])(
+    'keeps the physical reply but applies the new %s on the next tool request',
+    async (change) => {
+      const s = fixture();
+      const { context, replay, finish } = await streamingReply(s);
+      if (change === 'mode') s.state.modeOverride = 'quality';
+      if (change === 'engine') {
+        s.state.engineOverride = 'shadow';
+        s.state.engineRevision = 1;
+        required(s.state.resetProviderLearning)();
+        // The native engine setter also snapshots the in-flight decision.
+        s.state.lastDecision = snapshotDecision(required(s.state.lastDecision));
+      }
+      if (change === 'effort')
+        s.state.thinkingByProfile.balanced = { high: 'low' };
+      if (change === 'pin') s.state.pinnedTierByProfile.balanced = 'medium';
+      if (change === 'budget') s.state.currentConfig.maxSessionBudget = 0.001;
+      expect((await finish()).stopReason).toBe('toolUse');
+      expect(replay).not.toHaveBeenCalled();
+      expect(s.state.lastDecision).toMatchObject({
+        tier: 'high',
+        targetModelId: 'deep',
+        generation: { attempts: 1 },
+      });
+      // Require the actual continuation record, not just the status-line fallback.
+      s.state.lastDecision = undefined;
+      const next = await s.advance(context);
+      expect(next.reuse).toBeUndefined();
+      expect(next.engine?.input).toMatchObject({
+        engine: change === 'engine' ? 'shadow' : 'table',
+        continuing: false,
+        dwellRequests: 0,
+      });
+      expect(next.engine?.input.votes).toBeUndefined();
+      if (change === 'pin' || change === 'budget') {
+        expect(next.tier).toBe('medium');
+      } else {
+        expect(next).toMatchObject({
+          reasonCode: 'continuation',
+          tier: 'high',
+          targetModelId: 'deep',
+          thinking:
+            change === 'mode' ? 'high' : change === 'effort' ? 'low' : 'medium',
+        });
+      }
+      expect(s.registry.classify).toHaveBeenCalledOnce();
+      expect(replay).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('does not supersede a valid stream with a pre-cancelled dispatch', async () => {
+    const s = fixture();
+    const { context, replay, finish } = await streamingReply(s);
+    const cancelled = await consume(
+      s.stream(userContext(), AbortSignal.abort()),
+    );
+    expect(cancelled.result.stopReason).toBe('aborted');
+    await finish();
+    expect(replay).toHaveBeenCalledOnce();
+    const next = await s.advance(context);
+    expect(next.reuse).toBe('continuation');
+    expect(next.engine?.input).toMatchObject({
+      continuing: true,
+      dwellRequests: 1,
+    });
+  });
+
+  it('does not learn from a completed reply even if the old mode is restored before continuation', async () => {
+    const s = fixture();
+    const { context, replay, finish } = await streamingReply(s);
+    s.state.modeOverride = 'quality';
+    await finish();
+    expect(replay).not.toHaveBeenCalled();
+    s.state.modeOverride = undefined;
+    const next = await s.advance(context);
+    expect(next.reuse).toBe('continuation');
+    expect(next.engine?.input).toMatchObject({
+      continuing: false,
+      dwellRequests: 0,
+    });
+    expect(next.engine?.input.votes).toBeUndefined();
+    expect(
+      next.engine?.routes.find((route) => route.pair.model === 'test/deep')
+        ?.cache?.condition,
+    ).toBe('cold');
+  });
+
+  it.each([
+    'owner',
+    'branch',
+    'steering',
+    'config',
+    'profile',
+    'epoch',
+    'shutdown',
+    'replacement',
+    'abort',
+  ])('rejects completion under stale %s', async (change) => {
+    const s = fixture();
+    const owner = new AbortController();
+    s.state.ownerSignal = owner.signal;
+    const manager = SessionManager.inMemory();
+    if (change === 'steering') {
+      manager.appendMessage({ role: 'user', content: 'work', timestamp: 1 });
+      required(s.state.lastExtensionContext).sessionManager = manager;
+    }
+    const config = s.state.currentConfig;
+    const { context, controller, replay, finish } = await streamingReply(s);
+    if (change === 'owner') s.native.owner = 'other';
+    if (change === 'branch') s.native.branch = ['sibling'];
+    if (change === 'steering')
+      manager.appendMessage({ role: 'user', content: 'steer', timestamp: 2 });
+    if (change === 'config') s.state.currentConfig = structuredClone(config);
+    if (change === 'profile') s.state.selectedProfile = 'different';
+    if (change === 'epoch') s.state.requestEpoch = 1;
+    if (change === 'shutdown') owner.abort();
+    if (change === 'replacement') required(s.state.disposeProvider)();
+    if (change === 'abort') controller.abort();
+    const reply = await finish();
+    expect(replay).not.toHaveBeenCalled();
+    expect(s.actions.recordDebugDecision).not.toHaveBeenCalled();
+    if (['abort', 'shutdown', 'replacement'].includes(change)) {
+      expect(reply.stopReason).toBe('aborted');
+      return;
+    }
+    s.state.currentConfig = config;
+    s.native.owner = 'owner';
+    s.native.branch = ['root'];
+    s.state.lastDecision = undefined;
+    expect((await s.advance(context)).tier).toBe('medium');
+  });
+
+  it.each(['completion', 'abort'])(
+    'does not overwrite a superseding same-turn tool call with a late %s',
+    async (outcome) => {
+      const s = fixture();
+      const { context, replay, finish, controller } = await streamingReply(s);
+      const newer = structuredClone(context);
+      const decision = await s.advance(newer);
+      if (outcome === 'abort') controller.abort();
+      await finish();
+      expect(replay).toHaveBeenCalledOnce();
+      expect(s.state.lastDecision).toBe(decision);
+      expect(s.actions.recordDebugDecision).toHaveBeenCalledOnce();
+      expect(s.actions.persistState).toHaveBeenCalledOnce();
+      expect((await s.advance(newer)).reuse).toBe('continuation');
+      expect((await s.advance(userContext())).reuse).toBe('same-turn');
+    },
+  );
+
+  it('does not cancel an earlier shared classifier waiter when the other caller aborts', async () => {
+    const s = fixture();
+    const classify = vi.mocked(s.registry.classify);
+    const respond = required(classify.getMockImplementation());
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    classify.mockImplementationOnce(async (...args) => {
+      started.resolve();
+      await release.promise;
+      return respond(...args);
+    });
+    const controller = new AbortController();
+    const first = consume(s.stream(userContext()));
+    const second = consume(s.stream(userContext(), controller.signal));
+    await started.promise;
+    controller.abort();
+    expect((await second).result.stopReason).toBe('aborted');
+    release.resolve();
+    expect((await first).result.stopReason).toBe('toolUse');
+    expect(classify).toHaveBeenCalledOnce();
+    expect(s.delegate).toHaveBeenCalledOnce();
+  });
+
+  it('does not retain a failed physical response under changed controls', async () => {
+    const s = fixture();
+    const { replay, fail } = await streamingReply(s);
+    s.state.modeOverride = 'quality';
+    expect((await fail()).stopReason).toBe('error');
+    expect(s.state.lastDecision).toBeUndefined();
+    expect(s.actions.recordDebugDecision).not.toHaveBeenCalled();
+    expect(replay).not.toHaveBeenCalled();
+    expect(s.delegate).toHaveBeenCalledOnce();
+  });
+
+  it('does not authorize a retry after a policy change before output', async () => {
+    const s = fixture();
+    s.delegate.mockImplementationOnce(() => {
+      s.state.modeOverride = 'quality';
+      return busy();
+    });
+    const { result } = await consume(s.stream(userContext()));
+    expect(result.stopReason).toBe('aborted');
+    expect(s.delegate).toHaveBeenCalledOnce();
+    expect(s.state.getActiveHolds?.()).toEqual([]);
+    expect(s.state.lastDecision).toBeUndefined();
+  });
 });
