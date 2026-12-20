@@ -76,9 +76,13 @@ vi.mock('@earendil-works/pi-coding-agent', () => ({
 }));
 
 vi.mock('node:fs', () => ({
-  existsSync: (path: string) =>
-    path.includes('exists') || path.includes('model-router.json'),
+  lstatSync: (path: string) =>
+    path === '/path/does-not-exist' || path.endsWith('model-router.json')
+      ? undefined
+      : { isDirectory: () => true, isSymbolicLink: () => false },
   readFileSync: vi.fn((path: string) => {
+    if (!path.includes('exists') && !path.includes('model-router.json'))
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
     if (path.includes('invalid-json')) {
       return '{invalid';
     }
@@ -183,8 +187,10 @@ describe('config.ts', () => {
       expect(config.models?.target?.maxTokens).toBeUndefined();
       expect(config.profiles.valid?.medium?.contextWindow).toBeUndefined();
       expect(config.profiles.valid?.medium?.maxTokens).toBeUndefined();
-      expect(config.profiles.valid?.medium?.resolvedContextWindow).toBe(128000);
-      expect(config.profiles.valid?.medium?.resolvedMaxTokens).toBe(16384);
+      expect(
+        config.profiles.valid?.medium?.resolvedContextWindow,
+      ).toBeUndefined();
+      expect(config.profiles.valid?.medium?.resolvedMaxTokens).toBeUndefined();
       expect(warnings).toContain('Invalid maxSessionBudget. Ignored.');
       expect(warnings).toContain(
         'Profile "valid" tier "medium" has invalid contextWindow. Ignored.',
@@ -202,8 +208,10 @@ describe('config.ts', () => {
       ),
     );
     expect(config.maxSessionBudget).toBeUndefined();
-    expect(config.profiles.valid?.medium?.resolvedContextWindow).toBe(128000);
-    expect(config.profiles.valid?.medium?.resolvedMaxTokens).toBe(16384);
+    expect(
+      config.profiles.valid?.medium?.resolvedContextWindow,
+    ).toBeUndefined();
+    expect(config.profiles.valid?.medium?.resolvedMaxTokens).toBeUndefined();
     expect(warnings.length).toBeGreaterThan(0);
   });
   describe('parseConfigFile', () => {

@@ -39,6 +39,7 @@ import { diagnosticLines, engineLine, runtimeView } from './ui/diagnostics';
 import { clock, count, decisionLabel, tierMeter, usd } from './ui/format';
 import { decisionReason, thinkingSet, thinkingUnchanged } from './ui/notices';
 import { ROUTER_OUTPUT_ENTRY } from './ui/output';
+import { reportLines } from './ui/report';
 
 /** Removed verbs answer with the replacement instead of acting. */
 const RETIRED_VERBS: Record<string, string> = {
@@ -91,13 +92,13 @@ export const registerCommands = (
     isCurrentContext: (ctx: ExtensionContext) => boolean;
     runtimeActions: (ctx: ExtensionContext) => RouterRuntimeActions;
     exportReplay: (ctx: ExtensionContext, path: string) => number;
-    persistState: () => void;
+    persistState: () => boolean;
     updateStatus: (ctx: ExtensionContext) => void;
-    clearDebugHistory: (ctx: ExtensionContext) => void;
+    clearDebugHistory: (ctx: ExtensionContext) => boolean;
     reloadConfig: (
       ctx?: ExtensionContext,
-      options?: { preserveDebug?: boolean; deferStatus?: boolean },
-    ) => void;
+      options?: { manual?: boolean; deferStatus?: boolean },
+    ) => boolean;
     ensureValidActiveRouterProfile: (ctx: ExtensionContext) => Promise<void>;
     switchToRouterProfile: (
       profileName: string,
@@ -239,6 +240,22 @@ export const registerCommands = (
     ctx.ui.notify(`Router off. Restored ${state.lastNonRouterModel}`, 'info');
   };
 
+  const saveControl = <T>(
+    values: Record<string, T | undefined>,
+    profile: string,
+    value: T | undefined,
+    ctx: ExtensionContext,
+  ) => {
+    const previous = values[profile];
+    if (value === undefined) delete values[profile];
+    else values[profile] = value;
+    if (actions.persistState()) return true;
+    if (previous === undefined) delete values[profile];
+    else values[profile] = previous;
+    notice(ctx, 'Could not save router controls. No change applied.', 'error');
+    return false;
+  };
+
   const handlePin = (args: string[], ctx: ExtensionContext) => {
     const profile = activeProfile(ctx);
     if (!profile) return;
@@ -254,13 +271,19 @@ export const registerCommands = (
       usage(ctx, `/router pin <${ROUTER_PIN_VALUES.join('|')}>`);
       return;
     }
-    if (value === 'auto') delete state.pinnedTierByProfile[profile];
-    else state.pinnedTierByProfile[profile] = value;
-    actions.persistState();
+    if (
+      !saveControl(
+        state.pinnedTierByProfile,
+        profile,
+        value === 'auto' ? undefined : value,
+        ctx,
+      )
+    )
+      return;
     actions.updateStatus(ctx);
     ctx.ui.notify(
       value === 'auto'
-        ? 'Router pin cleared; baseline routing restored'
+        ? 'Router pin cleared · applies from the next request'
         : `Router pinned to ${value}`,
       'info',
     );
@@ -300,12 +323,10 @@ export const registerCommands = (
       ctx.ui.notify(thinkingUnchanged(level), 'warning');
       return;
     }
-    if (level)
-      state.thinkingByProfile[profile] = Object.fromEntries(
-        ROUTER_TIERS.map((tier) => [tier, level]),
-      );
-    else delete state.thinkingByProfile[profile];
-    actions.persistState();
+    const overrides = level
+      ? Object.fromEntries(ROUTER_TIERS.map((tier) => [tier, level]))
+      : undefined;
+    if (!saveControl(state.thinkingByProfile, profile, overrides, ctx)) return;
     actions.updateStatus(ctx);
     if (level) actions.syncPiThinkingLevel(level);
     else if (state.lastDecision)
@@ -448,7 +469,14 @@ export const registerCommands = (
       return;
     }
     if (action === 'clear') {
-      actions.clearDebugHistory(ctx);
+      if (!actions.clearDebugHistory(ctx)) {
+        notice(
+          ctx,
+          'Could not clear router history. No change applied.',
+          'error',
+        );
+        return;
+      }
       ctx.ui.notify('Router log cleared', 'info');
       return;
     }
@@ -481,7 +509,15 @@ export const registerCommands = (
   };
 
   const handleReload = async (ctx: ExtensionContext) => {
-    actions.reloadConfig(ctx, { preserveDebug: true, deferStatus: true });
+    if (!actions.reloadConfig(ctx, { manual: true, deferStatus: true })) {
+      actions.updateStatus(ctx);
+      notice(
+        ctx,
+        'Router config not reloaded; keeping the current settings.',
+        'error',
+      );
+      return;
+    }
     await actions.ensureValidActiveRouterProfile(ctx);
     actions.persistState();
     actions.updateStatus(ctx);
@@ -631,6 +667,16 @@ export const registerCommands = (
         return true;
       };
       switch (verb) {
+        case 'report':
+          if (noArgs('/router report')) {
+            const lines = reportLines(state.debugHistory, state.debugEnabled);
+            if (ctx.mode === 'json')
+              process.stderr.write(
+                `${JSON.stringify({ title: 'Router report', lines })}\n`,
+              );
+            else showOutput(ctx, 'Router report', lines);
+          }
+          return;
         case 'status':
           if (noArgs('/router status')) showStatus(ctx);
           return;

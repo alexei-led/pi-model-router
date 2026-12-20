@@ -6,6 +6,7 @@ import {
   type AssistantMessageEventStream,
   type Context,
   isContextOverflow,
+  isRetryableAssistantError,
   type Model,
   type SimpleStreamOptions,
   type UserMessage,
@@ -54,6 +55,7 @@ type RequestContext = {
 };
 
 export interface ProviderControls {
+  readonly reloadSignal?: AbortSignal | undefined;
   readonly engineOverride?: RoutingEngine | undefined;
   readonly engineRevision?: number | undefined;
   readonly takeQueuedEffort?:
@@ -141,23 +143,27 @@ const prepareStreamRequest = async (
   onTurnIdentified: (turn: string, config: RouterConfig) => void,
 ): Promise<PreparedStreamRequest> => {
   const { model, context, options, state, cache } = input;
-  const { takeQueuedEffort } = state;
+  const { takeQueuedEffort, reloadSignal } = state;
+  const routingSignal =
+    reloadSignal && options?.signal
+      ? AbortSignal.any([reloadSignal, options.signal])
+      : (reloadSignal ?? options?.signal);
   const registry = await waitForRegistry(
     state,
     state.registryTimeoutMs,
-    options?.signal,
+    routingSignal,
   );
   if (!registry)
     throw new Error(
       'Router provider initialization timed out. session_start may not have fired.',
     );
 
+  routingSignal?.throwIfAborted();
   const config = state.currentConfig;
   const profile = Object.hasOwn(config.profiles, model.id)
     ? config.profiles[model.id]
     : undefined;
   if (!profile) throw new Error(`Unknown router profile: ${model.id}`);
-  options?.signal?.throwIfAborted();
   state.selectedProfile = model.id;
   state.routerEnabled = true;
 
@@ -192,14 +198,15 @@ const prepareStreamRequest = async (
   const isNativeRequestCurrent = (scope: RequestScope = 'policy') => {
     if (
       !input.isCurrent() ||
-      (scope === 'completion' && !input.isLatestStream()) ||
+      (scope !== 'policy' && !input.isLatestStream()) ||
       !state.routerEnabled ||
       state.selectedProfile !== model.id
     )
       return false;
     if (
-      scope === 'policy' &&
-      (state.engineRevision !== engineRevision ||
+      scope !== 'completion' &&
+      ((scope === 'policy' && routingSignal?.aborted) ||
+        state.engineRevision !== engineRevision ||
         controls !==
           JSON.stringify([
             state.pinnedTierByProfile[model.id],
@@ -264,7 +271,8 @@ const prepareStreamRequest = async (
     holds: input.holds,
     accumulatedCost: state.accumulatedCost,
     lastDecision: state.lastDecision,
-    ...(options?.signal ? { signal: options.signal } : {}),
+    ...(routingSignal ? { signal: routingSignal } : {}),
+    generationSignal: options?.signal,
     cache,
     recordReplay: input.recordReplay,
     onReview: (decision) => {
@@ -288,7 +296,7 @@ const runGeneration = async (
   prepared: PreparedStreamRequest,
   observe: (event: RouterRequestObservation) => void,
 ): Promise<GenerationOutcome> => {
-  const { model, context, options, state, actions, stream, cache } = input;
+  const { context, options, state, actions, stream, cache } = input;
   const { request, registry } = prepared;
   const decision = request.decision;
   const previousDecision = state.lastDecision;
@@ -314,7 +322,6 @@ const runGeneration = async (
   }
 
   return await runGenerationAttempts({
-    model,
     context,
     ...(options ? { options } : {}),
     stream,
@@ -355,6 +362,17 @@ const runGeneration = async (
   });
 };
 
+// An immutable in-flight attempt chain can finish after routing is invalidated.
+// Do not let Pi start a new chain from the stale route's transient error.
+const withoutStaleRecovery = (message: AssistantMessage): AssistantMessage =>
+  isRetryableAssistantError(message) || isContextOverflow(message)
+    ? {
+        ...message,
+        errorMessage:
+          'Provider request failed after routing changed. Retry manually if needed.',
+      }
+    : message;
+
 const startStream = (input: ActiveRouterStreamInput): void => {
   const { model, options, stream, actions, cache } = input;
   let observer: ((event: RouterRequestObservation) => void) | undefined;
@@ -378,6 +396,7 @@ const startStream = (input: ActiveRouterStreamInput): void => {
     let generationAborted = false;
     let discardLearning: (() => void) | undefined;
     let persistenceCompleted = false;
+    let staleRouting = false;
     try {
       const prepared = await prepareStreamRequest(input, (turn, config) => {
         discardAdvice = () => {
@@ -386,7 +405,7 @@ const startStream = (input: ActiveRouterStreamInput): void => {
       });
       discardLearning = prepared.request.discard;
       options?.signal?.throwIfAborted();
-      if (!input.isCurrent())
+      if (!prepared.request.current())
         throw new DOMException('Router request superseded', 'AbortError');
       input.beginGeneration();
       const previousDecision = input.state.lastDecision;
@@ -394,6 +413,7 @@ const startStream = (input: ActiveRouterStreamInput): void => {
       generationSucceeded = outcome.generationSucceeded;
       generationAborted = outcome.generationAborted;
       const { decision, current, canRecordCompletion } = prepared.request;
+      staleRouting = !current();
       if (
         generationAborted ||
         !canRecordCompletion() ||
@@ -438,7 +458,12 @@ const startStream = (input: ActiveRouterStreamInput): void => {
       } catch {
         // Ignore: extension context may be stale after session teardown.
       }
-      stream.push(outcome.terminalEvent);
+      const terminal = outcome.terminalEvent;
+      stream.push(
+        staleRouting && terminal.type === 'error'
+          ? { ...terminal, error: withoutStaleRecovery(terminal.error) }
+          : terminal,
+      );
       observe({
         stage: generationAborted
           ? 'cancelled'
@@ -460,14 +485,15 @@ const startStream = (input: ActiveRouterStreamInput): void => {
       } catch {
         // Ignore: extension context may be stale after session teardown.
       }
+      const response: AssistantMessage = {
+        ...(partialMessage ?? createErrorMessage(model, '')),
+        errorMessage: error instanceof Error ? error.message : String(error),
+        stopReason: reason,
+      };
       stream.push({
         type: 'error',
         reason,
-        error: {
-          ...(partialMessage ?? createErrorMessage(model, '')),
-          errorMessage: error instanceof Error ? error.message : String(error),
-          stopReason: reason,
-        },
+        error: staleRouting ? withoutStaleRecovery(response) : response,
       });
       stream.end();
     } finally {
@@ -534,6 +560,9 @@ export const startRouterProviderStream = (input: RouterStreamInput): void => {
     },
   };
   const state: ProviderStreamState = {
+    get reloadSignal() {
+      return input.state.reloadSignal;
+    },
     get currentModelRegistry() {
       return input.state.currentModelRegistry;
     },

@@ -10,14 +10,15 @@ import { parseCanonicalModelRef } from './domain';
 import {
   type PriceCandidate,
   priceHorizon,
+  priceShortSwitchDelta,
   priceSwitch,
 } from './economics/horizon';
 import { autoRestriction } from './engine/candidates';
 import { relativeOutputScale, resolveCapability } from './evidence/capability';
-import { modelMetadata } from './model-metadata';
+import { modelMetadata, permitsOpaqueHistory } from './model-metadata';
 import { effectivePolicy } from './modes';
 import type { ProviderHolds } from './provider-failover';
-import type { LearningTicket } from './provider-learning';
+import { type LearningTicket, opaqueId } from './provider-learning';
 import type {
   ModelDefinition,
   RoutePair,
@@ -139,7 +140,11 @@ export const createRequestEconomics = (input: RequestFacts) => {
     pair: RoutePair,
     mode: RouterMode,
     activity?: RouterActivity,
-    options?: { live?: Model<Api> | undefined; compare?: boolean | undefined },
+    options?: {
+      live?: Model<Api> | undefined;
+      compare?: boolean | undefined;
+      shortWork?: boolean | undefined;
+    },
   ) => {
     const model = options?.live ?? findPair(pair);
     if (!model) return;
@@ -150,11 +155,12 @@ export const createRequestEconomics = (input: RequestFacts) => {
       horizonRequests: policy.horizonRequests,
       outputScale: 1,
     };
+    const quoteAt = now();
     const priceCandidate = (attempt: RoutePair, target: Model<Api>) => {
       const facts = targetFor(attempt, target);
       return {
         ...facts,
-        reuse: ticket.estimate(facts, contextTokens, workload, now()),
+        reuse: ticket.estimate(facts, contextTokens, workload, quoteAt),
       };
     };
     const rating = ratingFor(pair, activity);
@@ -178,7 +184,30 @@ export const createRequestEconomics = (input: RequestFacts) => {
     const comparison =
       current && priceSwitch(current, proposed, workload, policy.returnRule);
     const price = comparison?.move ?? priceHorizon(proposed, workload);
+    const physical = model.api !== 'pi-virtual';
+    const shortDeltaUsd =
+      current &&
+      physical &&
+      current.model.api !== 'pi-virtual' &&
+      options?.shortWork &&
+      policy.returnRule !== 'off'
+        ? priceShortSwitchDelta(
+            {
+              ...current,
+              reuse: ticket.estimate(
+                current,
+                contextTokens,
+                { horizonRequests: 1 },
+                quoteAt,
+              ),
+            },
+            proposed,
+            workload,
+          )
+        : undefined;
     const facts = {
+      modelId: physical ? opaqueId([model.provider, model.id]) : undefined,
+      effort: physical ? pair.thinking : undefined,
       billing: proposed.billing,
       autoUse: structuredClone(
         autoUseFor(model, mode, modelMetadata(config, pair.model)?.autoUse),
@@ -189,6 +218,7 @@ export const createRequestEconomics = (input: RequestFacts) => {
       horizonUpperUsd: comparison?.appliedSwitchUsd ?? price?.upperUsd,
       horizonDeltaUsd:
         comparison && comparison.appliedSwitchUsd - comparison.stay.lowerUsd,
+      shortDeltaUsd,
       score: rating?.score,
     };
     return { price, comparison, rating, facts, proposed };
@@ -208,14 +238,7 @@ export const createRequestEconomics = (input: RequestFacts) => {
     )
       return false;
     const model = live ?? findPair(pair);
-    if (
-      !model ||
-      (model.api === 'pi-virtual' &&
-        Object.values(config.models ?? {}).some(
-          (entry) => entry.requiresOwnHistory,
-        ))
-    )
-      return false;
+    if (!model || !permitsOpaqueHistory(config, model.api)) return false;
     if (engine !== 'auto') return true;
     const metadata = modelMetadata(config, pair.model);
     const cap = profile.coldCreditCapUsd;

@@ -94,6 +94,7 @@ export interface RoutedTierConfig {
   maxTokens?: number | undefined;
   reasoning?: boolean | undefined;
   thinkingLevels?: ThinkingLevel[] | undefined;
+  /** Tier or alias declaration; numeric runtime defaults are not declarations. */
   resolvedContextWindow?: number | undefined;
   resolvedMaxTokens?: number | undefined;
 }
@@ -466,6 +467,8 @@ export interface GenerationDiagnostics {
   /** SDK message field, which the host may stamp locally; not backend attestation. */
   messageThinking?: ThinkingLevel | undefined;
   costSource?: 'pi-usage-estimate' | undefined;
+  /** Successful single-attempt dispatch-to-terminal wall time; not classifier latency. */
+  generationDurationMs?: number | undefined;
   transition: (typeof GENERATION_TRANSITIONS)[number];
   contextTruncated: boolean;
   attempts: number;

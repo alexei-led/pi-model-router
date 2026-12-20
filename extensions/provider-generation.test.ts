@@ -46,6 +46,7 @@ it.each([{}, { responseModel: 'primary' }])(
     const { diagnostics, s } = await generation(fields);
     expect(diagnostics.delegatedThinking).toBe(s.state.lastDecision?.thinking);
     expect(diagnostics.messageThinking).toBe('high');
+    expect(diagnostics.generationDurationMs).toEqual(expect.any(Number));
     expect(diagnostics.reportedModel).toBe(fields.responseModel);
     expect(diagnostics.modelMismatch).toBeUndefined();
     expect(diagnostics.shadow?.previousModel).toBe('test/small');
@@ -70,6 +71,7 @@ it.each([
       fields.responseModel === 'blocked',
     );
     expect(diagnostics.modelMismatch).toBe(true);
+    expect(diagnostics.generationDurationMs).toBeUndefined();
     expect(diagnostics.reportedModel).toBe(
       fields.responseModel === 'fallback' ? 'fallback' : undefined,
     );
@@ -129,4 +131,36 @@ it('does not apply classifier masking to generation', async () => {
     JSON.stringify(vi.mocked(s.registry.classify).mock.calls[0]?.[1]),
   ).not.toContain('HIDDEN');
   expect(s.delegate.mock.calls[0]?.[1].messages[0]?.content).toBe(original);
+});
+
+it('does not record physical timing for an opaque virtual target', async () => {
+  const s = setup();
+  required(s.registry.find('test', 'primary')).api = 'pi-virtual';
+  s.delegate.mockReturnValueOnce(
+    events({
+      type: 'done',
+      reason: 'stop',
+      message: message({ model: 'primary' }),
+    }),
+  );
+  await consume(s.stream(userContext('next', 2)));
+  expect(
+    required(s.state.lastDecision?.generation).generationDurationMs,
+  ).toBeUndefined();
+});
+
+it('does not retain timing for a successful retry', async () => {
+  const s = setup();
+  s.delegate.mockReturnValueOnce(failure()).mockReturnValueOnce(
+    events({
+      type: 'done',
+      reason: 'stop',
+      message: message({ model: 'fallback' }),
+    }),
+  );
+  await consume(s.stream());
+  const diagnostics = required(s.state.lastDecision?.generation);
+  expect(diagnostics.attempts).toBe(2);
+  expect(diagnostics.modelMismatch).toBeUndefined();
+  expect(diagnostics.generationDurationMs).toBeUndefined();
 });

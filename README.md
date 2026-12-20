@@ -106,11 +106,13 @@ The model answers and calls tools. Periodic background reviews use bounded curre
 A September 23–24, 2026 snapshot predating these engines covers 1,967 Pi responses across 25 sessions. It shows route use, not savings.
 [See the chart, cost calculations, and limits →](docs/evaluation.md)
 
-## Upgrading to 0.26.0
+## Upgrading to 0.27.0
 
-Restart Pi after updating. Existing profiles default to Table. No new classifier
-approval, rating or engine setting is required. Review [migration and rollback](docs/user-guide.md#upgrade-to-026-or-roll-back)
-for runtime resets, provider holds and changes that also affect Table.
+Restart Pi or run `/reload` after updating. Existing Auto selections use the
+new effort-first and short-return checks; Table remains the default. No new
+classifier approval or configuration migration is required. Use
+`/router engine table` to select Table. Read [Auto ranking](docs/user-guide.md#how-auto-ranks-routes)
+and the earlier [0.26 migration and rollback notes](docs/user-guide.md#upgrade-to-026-or-roll-back).
 
 For older versions, see the [migration guide](docs/user-guide.md#migration).
 It covers activity defaults, project-file limits, commands and retired classifier

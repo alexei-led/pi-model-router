@@ -2,15 +2,21 @@ import { ROUTER_ACTIVITIES, ROUTER_TIERS, type RoutingEngine } from '../types';
 import {
   type AutoRestriction,
   activityPool,
+  adequate,
   autoRestriction,
   type EngineCandidate,
+  preferEffort,
   rankCandidates,
+  sameFitPriority,
   tierDemand,
+  validScore,
 } from './candidates';
 import {
   type Ballot,
+  decisiveUpgrade,
   type EngineAdvice,
   gateMovement,
+  hasPayback,
   type MovementContext,
   type MovementHold,
 } from './movement';
@@ -174,16 +180,46 @@ const select = (
       ballot: keep ? prior : undefined,
     };
   }
+  const candidates = pool.filter((c) => c !== input.fallbackIncumbent);
+  const demand = tierDemand(fresh.tier);
   const ranked = auto
-    ? rankCandidates(
-        pool.filter((c) => c !== input.fallbackIncumbent),
-        mode,
-        tierDemand(fresh.tier),
-        incumbent?.id,
-      )
+    ? rankCandidates(candidates, mode, demand, incumbent?.id)
     : undefined;
-  const target = ranked ?? permittedTable ?? (auto ? incumbent : undefined);
+  let target = ranked ?? permittedTable ?? (auto ? incumbent : undefined);
   if (!target) return rejected();
+  const tierEvidence = [fresh.topChoiceConfidence, fresh.routeProbability].some(
+    (mass) => mass !== undefined && mass > 0 && mass <= 1,
+  );
+  if (
+    ranked &&
+    tierEvidence &&
+    (!incumbent ||
+      !decisiveUpgrade(
+        incumbent,
+        ranked,
+        fresh,
+        input.policy?.strongAdviceConfidence ?? 0.9,
+      ))
+  ) {
+    target = preferEffort(candidates, ranked, incumbent, mode, demand);
+  }
+  if (
+    auto &&
+    incumbent &&
+    target.primaryId !== incumbent.primaryId &&
+    (!validScore(target.score) ||
+      (!validScore(incumbent.score) &&
+        (tierDemand(target.tier) <= tierDemand(incumbent.tier) ||
+          !adequate(target, demand))))
+  ) {
+    return {
+      choice: {
+        proposedId: target.id,
+        servedId: incumbent.id,
+        reason: 'unrated-incumbent',
+      },
+    };
+  }
   const reason = !auto
     ? 'table'
     : ranked
@@ -191,10 +227,45 @@ const select = (
       : permittedTable
         ? 'unrated-table'
         : 'unrated-incumbent';
-  const gate =
+  let gate =
     incumbent && (input.policy?.stability ?? auto)
-      ? gateMovement(input, incumbent, target, fresh, prior)
+      ? gateMovement(input, incumbent, target, fresh, prior, auto)
       : undefined;
+  if (
+    incumbent &&
+    validScore(incumbent.score) &&
+    gate?.shortPayback === false
+  ) {
+    const blocked = target;
+    const alternatives = candidates.filter((candidate) => {
+      if (
+        candidate.primaryId === incumbent.primaryId ||
+        !hasPayback(candidate.shortDeltaUsd) ||
+        !sameFitPriority(candidate, blocked, mode, demand)
+      )
+        return false;
+      const move = gateMovement(
+        input,
+        incumbent,
+        candidate,
+        fresh,
+        prior,
+        auto,
+      );
+      return move.shortPayback === true || !move.hold;
+    });
+    const alternative = rankCandidates(
+      alternatives,
+      mode,
+      demand,
+      incumbent.id,
+    );
+    if (alternative) {
+      target = alternative;
+      // Reuse only a prior ballot that already names this actual target.
+      gate = gateMovement(input, incumbent, alternative, fresh, prior, auto);
+    }
+  }
   return {
     choice: {
       proposedId: target.id,

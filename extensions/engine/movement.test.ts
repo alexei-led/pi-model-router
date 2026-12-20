@@ -232,8 +232,8 @@ describe('gateMovement: downgrades and lateral moves', () => {
       }).servedId,
     ).toBe('m');
     expect(
-      down(1, { candidates: [{ ...hi, score: undefined }, mid] }).reason,
-    ).toBe('votes');
+      down(1, { candidates: [{ ...hi, score: undefined }, mid] }),
+    ).toMatchObject({ servedId: hi.id, reason: 'unrated-incumbent' });
   });
 
   it('never holds an invalid, unavailable, restricted, or unrelated incumbent', () => {

@@ -14,6 +14,7 @@ import type {
 import { profileNames, resolveContextWindow, resolveMaxTokens } from './config';
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS } from './constants';
 import { MAX_THINKING_LEVEL, parseCanonicalModelRef } from './domain';
+import { knownAttemptCapacity, permitsOpaqueHistory } from './model-metadata';
 import { createProviderHolds, type ProviderHolds } from './provider-failover';
 import {
   type ProviderControls,
@@ -23,35 +24,115 @@ import {
   createProviderTurnCache,
   type ProviderTurnCache,
 } from './provider-turns';
-import { availableRoutePairs } from './routing';
+import { buildRouteMatrix, routeThinking } from './routing';
 import type {
+  RoutePair,
   RouterConfig,
   RouterMode,
   RouterPinByProfile,
+  RouterProfile,
   RouterRequestObservation,
   RouterThinkingByProfile,
   RoutingDecision,
 } from './types';
-import { ROUTER_TIERS } from './types';
+import { ROUTER_MODES, ROUTER_TIERS } from './types';
 
-const supportsReasoning = (
-  profile: RouterConfig['profiles'][string],
-  modelRegistry: ExtensionContext['modelRegistry'] | undefined,
-): boolean => {
-  if (!modelRegistry) return false;
-
-  for (const tierConfig of ROUTER_TIERS.flatMap((tier) =>
-    profile[tier] ? [profile[tier]] : [],
-  )) {
-    if (!tierConfig) continue;
-    try {
-      const { provider, modelId } = parseCanonicalModelRef(tierConfig.model);
-      if (modelRegistry.find(provider, modelId)?.reasoning) return true;
-    } catch (_error) {
-      // ignore invalid model refs here; config normalization handles warnings
+const advertisedCapabilities = (
+  profile: RouterProfile,
+  config: RouterConfig,
+  registry: ExtensionContext['modelRegistry'] | undefined,
+) => {
+  const activityRouting = config.activityRouting !== 'off';
+  const models = new Map<string, Model<Api> | undefined>();
+  const find = (provider: string, id: string) => {
+    const ref = `${provider}/${id}`;
+    if (!models.has(ref)) {
+      let exact: Model<Api> | undefined;
+      try {
+        const found = registry?.find(provider, id);
+        if (found?.provider === provider && found.id === id) exact = found;
+      } catch {
+        // Unavailable catalog entries do not contribute capacity.
+      }
+      models.set(ref, exact);
+    }
+    return models.get(ref);
+  };
+  const admit = (pair: RoutePair) => {
+    const { provider, modelId } = parseCanonicalModelRef(pair.model);
+    const target = find(provider, modelId);
+    return !!target && permitsOpaqueHistory(config, target.api);
+  };
+  let live = false;
+  let contextWindow = 0;
+  let maxTokens = 0;
+  let reasoning = false;
+  const thinkingLevelMap: Record<string, string> = {};
+  // A mode alternate contributes only if the actual mode selector admits its
+  // primary. The plain matrix also covers the configured pin/override routes.
+  // Context and transient request policy do not constrain the profile envelope.
+  for (const image of [false, true]) {
+    for (const mode of [undefined, ...ROUTER_MODES]) {
+      const matrix = buildRouteMatrix(
+        profile,
+        find,
+        image,
+        0,
+        undefined,
+        activityRouting,
+        undefined,
+        { mode, budgetExceeded: false, admit },
+      );
+      for (const { config: route, attempts } of matrix.plans)
+        for (const pair of attempts) {
+          live = true;
+          const { provider, modelId } = parseCanonicalModelRef(pair.model);
+          const target = find(provider, modelId);
+          const limit = (field: 'contextWindow' | 'maxTokens') =>
+            knownAttemptCapacity(route, pair.model, field, target?.[field]) ??
+            0;
+          contextWindow = Math.max(contextWindow, limit('contextWindow'));
+          maxTokens = Math.max(maxTokens, limit('maxTokens'));
+          const effort = (thinking: ThinkingLevel) =>
+            routeThinking(
+              { ...pair, thinking },
+              find,
+              image,
+              pair.declaredLevels ? [...pair.declaredLevels] : undefined,
+              profile.effortPolicy,
+            );
+          const max = effort(MAX_THINKING_LEVEL);
+          if (max && max !== 'off') reasoning = true;
+          if (max === MAX_THINKING_LEVEL)
+            thinkingLevelMap.max = MAX_THINKING_LEVEL;
+          if (effort('xhigh') === 'xhigh') thinkingLevelMap.xhigh = 'xhigh';
+        }
     }
   }
-  return false;
+  // Keep startup placeholders selectable before Pi has a bound catalog (or
+  // when every target is unavailable). This does not authorize generation.
+  if (!live)
+    for (const cell of [
+      profile,
+      ...(activityRouting ? Object.values(profile.activities ?? {}) : []),
+    ])
+      for (const tier of ROUTER_TIERS)
+        if (cell[tier]) {
+          contextWindow = Math.max(
+            contextWindow,
+            resolveContextWindow(tier, cell, undefined),
+          );
+          maxTokens = Math.max(
+            maxTokens,
+            resolveMaxTokens(tier, cell, undefined),
+          );
+        }
+  return {
+    contextWindow: contextWindow || DEFAULT_CONTEXT_WINDOW,
+    maxTokens: maxTokens || DEFAULT_MAX_TOKENS,
+    reasoning,
+    ...(Object.keys(thinkingLevelMap).length ? { thinkingLevelMap } : {}),
+  };
 };
 
 export const registerRouterProvider = (
@@ -75,6 +156,7 @@ export const registerRouterProvider = (
     readonly modeOverride?: RouterMode | undefined;
     getActiveHolds?: ProviderHolds['activeHolds'] | undefined;
     resetProviderLearning?: (() => void) | undefined;
+    onConfigReload?: ProviderTurnCache['resetAfterReload'] | undefined;
     onCompaction?: ProviderTurnCache['onCompaction'] | undefined;
     accumulatedCost: number;
     readonly registryTimeoutMs?: number;
@@ -95,74 +177,17 @@ export const registerRouterProvider = (
     const profile = state.currentConfig.profiles[name];
     if (!profile) return [];
 
-    let maxContextWindow = 0;
-    let maxOutputTokens = 0;
-    const declaredCells = [
-      profile,
-      ...(state.currentConfig.activityRouting !== 'off'
-        ? Object.values(profile.activities ?? {})
-        : []),
-    ];
-    const cells = [
-      ...declaredCells,
-      ...declaredCells.flatMap((cell) =>
-        ROUTER_TIERS.flatMap((tier) =>
-          Object.values(cell[tier]?.modeRoutes ?? {}).map((route) => ({
-            [tier]: route,
-          })),
-        ),
-      ),
-    ];
-    for (const cell of cells)
-      for (const tier of ROUTER_TIERS) {
-        if (!cell[tier]) continue;
-        const contextWindow = resolveContextWindow(
-          tier,
-          cell,
-          state.currentModelRegistry,
-        );
-        const maxTokens = resolveMaxTokens(
-          tier,
-          cell,
-          state.currentModelRegistry,
-        );
-        if (contextWindow > maxContextWindow) maxContextWindow = contextWindow;
-        if (maxTokens > maxOutputTokens) maxOutputTokens = maxTokens;
-      }
-
-    const hasReasoning = cells.some((cell) =>
-      supportsReasoning(cell, state.currentModelRegistry),
-    );
-    const registry = state.currentModelRegistry;
-    const runsLevel = (level: ThinkingLevel): boolean =>
-      cells.some((cell) =>
-        [false, true].some((imageAttached) =>
-          availableRoutePairs(
-            { ...cell, effortPolicy: profile.effortPolicy },
-            (provider, id) => registry?.find(provider, id),
-            imageAttached,
-            Object.fromEntries(ROUTER_TIERS.map((tier) => [tier, level])),
-          ).some((pair) => pair.thinking === level),
-        ),
-      );
-    let thinkingLevelMap: Record<string, string> | undefined;
-    if (hasReasoning) {
-      const map: Record<string, string> = {};
-      if (runsLevel('xhigh')) map.xhigh = 'xhigh';
-      if (runsLevel(MAX_THINKING_LEVEL)) map.max = MAX_THINKING_LEVEL;
-      if (Object.keys(map).length > 0) thinkingLevelMap = map;
-    }
-
     return [
       {
         id: name,
         name: `Router ${name}`,
-        reasoning: hasReasoning,
-        ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+        ...advertisedCapabilities(
+          profile,
+          state.currentConfig,
+          state.currentModelRegistry,
+        ),
         input: ['text', 'image'] satisfies ('text' | 'image')[],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: maxContextWindow || DEFAULT_CONTEXT_WINDOW,
-        maxTokens: maxOutputTokens || DEFAULT_MAX_TOKENS,
       },
     ];
   });
@@ -182,6 +207,10 @@ export const registerRouterProvider = (
   });
   state.getActiveHolds = holds.activeHolds;
   state.onCompaction = turnCache.onCompaction;
+  state.onConfigReload = (loaded) => {
+    if (loaded) holds.clear();
+    turnCache.resetAfterReload(loaded);
+  };
   state.resetProviderLearning = () => {
     turnCache.learning.reset();
     turnCache.clearReviewsExcept(undefined);

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
+import type { Api } from '@earendil-works/pi-ai';
 import { isObjectRecord, THINKING_LEVELS } from './domain';
-import type { ModelDefinition, RouterConfig } from './types';
+import type { ModelDefinition, RoutedTierConfig, RouterConfig } from './types';
 import { ROUTER_MODES } from './types';
 
 /** Duplicate aliases must agree on facts. Only restrictions have a precedence. */
@@ -115,4 +116,38 @@ export const modelMetadata = (
   );
   if (!model || matches.length < 2) return matches[0];
   return { model, ...sharedMetadata(matches) };
+};
+
+/** A virtual ID is opaque until Pi dispatches it and cannot prove isolated history. */
+export const permitsOpaqueHistory = (config: RouterConfig, api: Api) =>
+  api !== 'pi-virtual' ||
+  !Object.values(config.models ?? {}).some((entry) => entry.requiresOwnHistory);
+
+const capacity = (value: number | undefined) =>
+  value !== undefined && Number.isFinite(value) && value > 0
+    ? value
+    : undefined;
+
+/** An unknown catalog value can use its own frozen declaration, not another attempt's. */
+export const knownAttemptCapacity = (
+  route: RoutedTierConfig | undefined,
+  model: string,
+  field: 'contextWindow' | 'maxTokens',
+  live: number | undefined,
+): number | undefined => {
+  const value = capacity(live);
+  if (value !== undefined) return value;
+  if (route?.model === model)
+    return (
+      capacity(
+        field === 'contextWindow'
+          ? route.resolvedContextWindow
+          : route.resolvedMaxTokens,
+      ) ?? capacity(route[field])
+    );
+  const known = route?.resolvedFallbacks?.flatMap((fallback) => {
+    const bound = capacity(fallback[field]);
+    return fallback.model === model && bound !== undefined ? [bound] : [];
+  });
+  return known?.length ? Math.min(...known) : undefined;
 };

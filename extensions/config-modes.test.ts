@@ -14,8 +14,15 @@ vi.mock('@earendil-works/pi-coding-agent', () => ({
   getAgentDir: () => '/agent',
 }));
 vi.mock('node:fs', () => ({
-  existsSync: (path: string) => files.has(path),
-  readFileSync: (path: string) => JSON.stringify(files.get(path)),
+  lstatSync: (path: string) =>
+    path === '/path/does-not-exist' || path.endsWith('model-router.json')
+      ? undefined
+      : { isDirectory: () => true, isSymbolicLink: () => false },
+  readFileSync: (path: string) => {
+    if (!files.has(path))
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    return JSON.stringify(files.get(path));
+  },
 }));
 const GLOBAL = '/agent/model-router.json';
 const PROJECT = '/repo/.pi/model-router.json';

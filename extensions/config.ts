@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
@@ -50,16 +50,51 @@ import type {
 } from './types';
 import { ROUTER_ACTIVITIES, ROUTER_MODES, ROUTER_TIERS } from './types';
 
-export const parseConfigFile = (path: string): ParsedConfigFile => {
-  if (!existsSync(path)) {
-    return { config: {}, warnings: [] };
-  }
+type WithReadFailure<T> = T & { failed?: true };
 
+const missingPath = (error: unknown) =>
+  isObjectRecord(error) && error.code === 'ENOENT';
+
+const configPathAbsent = (path: string) => {
   try {
-    const parsed: unknown = JSON.parse(readFileSync(path, 'utf-8'));
+    // ENOENT can mean any component is a dangling symlink. Find the nearest
+    // existing entry and verify that a parent resolves to a directory.
+    for (let candidate = path; ; candidate = dirname(candidate)) {
+      const entry = lstatSync(candidate, { throwIfNoEntry: false });
+      if (entry) {
+        const resolved = entry.isSymbolicLink()
+          ? statSync(candidate, { throwIfNoEntry: false })
+          : entry;
+        return candidate !== path && resolved?.isDirectory() === true;
+      }
+      if (dirname(candidate) === candidate) return false;
+    }
+  } catch {
+    return false;
+  }
+};
+
+export const parseConfigFile = (
+  path: string,
+): WithReadFailure<ParsedConfigFile> => {
+  let raw: string;
+  try {
+    raw = readFileSync(path, 'utf-8');
+  } catch (error) {
+    if (missingPath(error) && configPathAbsent(path))
+      return { config: {}, warnings: [] };
+    return {
+      config: {},
+      failed: true,
+      warnings: [`Could not read router config at ${path}.`],
+    };
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
     if (!isObjectRecord(parsed)) {
       return {
         config: {},
+        failed: true,
         warnings: [`Ignored router config at ${path}: expected a JSON object.`],
       };
     }
@@ -68,6 +103,7 @@ export const parseConfigFile = (path: string): ParsedConfigFile => {
     // JSON parse errors can include source snippets containing credentials.
     return {
       config: {},
+      failed: true,
       warnings: [`Failed to parse router config at ${path}.`],
     };
   }
@@ -563,7 +599,7 @@ export const normalizeTierConfig = (
     );
   }
 
-  // Resolve contextWindow: tier config > alias > hardcoded default
+  // Keep tier/alias declarations distinct from the downstream display default.
   const tierContextWindow =
     typeof value.contextWindow === 'number' &&
     Number.isFinite(value.contextWindow) &&
@@ -575,11 +611,9 @@ export const normalizeTierConfig = (
       `Profile "${profileName}" tier "${tier}" has invalid contextWindow. Ignored.`,
     );
   const resolvedContextWindow =
-    tierContextWindow ??
-    aliasDefinition?.contextWindow ??
-    DEFAULT_CONTEXT_WINDOW;
+    tierContextWindow ?? aliasDefinition?.contextWindow;
 
-  // Resolve maxTokens: tier config > alias > hardcoded default
+  // As with the window, an absent output limit is not a declared default.
   const tierMaxTokens =
     typeof value.maxTokens === 'number' &&
     Number.isFinite(value.maxTokens) &&
@@ -590,8 +624,7 @@ export const normalizeTierConfig = (
     warnings.push(
       `Profile "${profileName}" tier "${tier}" has invalid maxTokens. Ignored.`,
     );
-  const resolvedMaxTokens =
-    tierMaxTokens ?? aliasDefinition?.maxTokens ?? DEFAULT_MAX_TOKENS;
+  const resolvedMaxTokens = tierMaxTokens ?? aliasDefinition?.maxTokens;
 
   // Tier declarations take precedence after invalid levels are removed.
   let tierThinkingLevels: ThinkingLevel[] | undefined;
@@ -1560,7 +1593,9 @@ export const normalizeConfig = (raw: RawRouterConfig): ConfigLoadResult => {
   };
 };
 
-export const loadRouterConfig = (cwd: string): ConfigLoadResult => {
+export const loadRouterConfig = (
+  cwd: string,
+): WithReadFailure<ConfigLoadResult> => {
   const globalPath = join(getAgentDir(), 'model-router.json');
   const projectPath = join(cwd, '.pi', 'model-router.json');
   const globalResult = parseConfigFile(globalPath);
@@ -1581,6 +1616,7 @@ export const loadRouterConfig = (cwd: string): ConfigLoadResult => {
   const normalized = normalizeConfig(merged);
   return {
     config: normalized.config,
+    ...(globalResult.failed || projectResult.failed ? { failed: true } : {}),
     warnings: [
       ...globalResult.warnings,
       ...projectResult.warnings,

@@ -4,7 +4,12 @@ import type {
   RouterSwitchPolicy,
   RouterTier,
 } from '../types';
-import { type EngineCandidate, tierDemand, validScore } from './candidates';
+import {
+  adequate,
+  type EngineCandidate,
+  tierDemand,
+  validScore,
+} from './candidates';
 
 /** One fresh, authorized classifier operation. Never synthesize this on reuse. */
 export interface EngineAdvice {
@@ -16,6 +21,8 @@ export interface EngineAdvice {
   routeProbability?: number | undefined;
   /** Affirmative semantic evidence from this operation, not an earlier phase. */
   semanticProgress?: boolean | undefined;
+  /** A bounded scenario from fresh accepted phase evidence, not a duration prediction. */
+  shortWork?: boolean | undefined;
 }
 
 export interface MovementContext {
@@ -37,6 +44,8 @@ export type MovementHold = 'votes' | 'dwell' | 'progress' | 'mass' | 'payback';
 interface Movement {
   hold?: MovementHold;
   ballot?: Ballot;
+  /** This optional short move has met the non-economic safeguards apart from votes. */
+  shortPayback?: boolean | undefined;
 }
 
 export const movementDefaults = {
@@ -45,7 +54,7 @@ export const movementDefaults = {
   quality: { up: 1, down: 3, mass: 0.95, dwell: 16 },
 } as const;
 
-const decisiveUpgrade = (
+export const decisiveUpgrade = (
   incumbent: EngineCandidate,
   target: EngineCandidate,
   advice: EngineAdvice,
@@ -62,6 +71,9 @@ const decisiveUpgrade = (
   );
 };
 
+export const hasPayback = (delta: number | undefined): boolean =>
+  delta !== undefined && Number.isFinite(delta) && delta < 0;
+
 /** Neither repricing nor a repeated tool request can manufacture a vote. */
 export const gateMovement = (
   { mode, policy, dwellRequests }: MovementContext,
@@ -69,6 +81,7 @@ export const gateMovement = (
   target: EngineCandidate,
   advice: EngineAdvice,
   prior: Ballot | undefined,
+  auto: boolean,
 ): Movement => {
   if (incumbent.primaryId === target.primaryId) return {};
   const change =
@@ -78,14 +91,20 @@ export const gateMovement = (
   const settings = movementDefaults[mode];
   const dwellMet =
     dwellRequests >= (policy?.minDwellRequests ?? settings.dwell);
-  const delta = target.horizonDeltaUsd;
-  const paysBack = delta !== undefined && Number.isFinite(delta) && delta < 0;
+  const short =
+    auto &&
+    advice.shortWork &&
+    (policy?.returnRule === undefined || policy.returnRule === 'apply');
+  const delta = short ? target.shortDeltaUsd : target.horizonDeltaUsd;
+  const paysBack = hasPayback(delta);
   if (change === 0) {
     if (!dwellMet) return { hold: 'dwell' };
-    return paysBack ? {} : { hold: 'payback' };
+    const shortPayback = short ? paysBack : undefined;
+    return paysBack ? { shortPayback } : { hold: 'payback', shortPayback };
   }
   if (
     change > 0 &&
+    (!auto || adequate(target, tierDemand(advice.tier))) &&
     decisiveUpgrade(
       incumbent,
       target,
@@ -118,8 +137,17 @@ export const gateMovement = (
     direction,
     count: Math.min(required, repeated ? prior.count + 1 : 1),
   };
-  if (ballot.count < required) return { hold: 'votes', ballot };
-  if (change < 0 && !dwellMet) return { hold: 'dwell', ballot };
-  if (change < 0 && !paysBack) return { hold: 'payback', ballot };
-  return { ballot };
+  const dwellRequired = change < 0 && !dwellMet;
+  const optionalShortUpgrade =
+    short && mode !== 'quality' && adequate(incumbent, tierDemand(advice.tier));
+  const needsPayback = change < 0 || optionalShortUpgrade;
+  // Identify the better-founded target before committing a ballot so that
+  // successive fresh advice can vote for that target instead of the failed one.
+  const shortPayback =
+    short && needsPayback && !dwellRequired ? paysBack : undefined;
+  if (ballot.count < required) return { hold: 'votes', ballot, shortPayback };
+  if (dwellRequired) return { hold: 'dwell', ballot };
+  if (needsPayback && !paysBack)
+    return { hold: 'payback', ballot, shortPayback };
+  return { ballot, shortPayback };
 };

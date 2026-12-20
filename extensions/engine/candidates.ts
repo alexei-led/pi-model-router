@@ -1,3 +1,5 @@
+import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
+import { THINKING_LEVELS } from '../domain';
 import {
   type Billing,
   type ModelDefinition,
@@ -12,6 +14,9 @@ export interface EngineCandidate {
   id: string;
   /** Stable opaque identity of the physical primary + effective effort. */
   primaryId: string;
+  /** Equality of exact live physical models, independent of effort. */
+  modelId?: string | undefined;
+  effort?: ThinkingLevel | undefined;
   tier: RouterTier;
   cell?: RouterActivity | undefined;
   /** Resolved cell membership when an ops engineering floor varies by tier. */
@@ -25,6 +30,8 @@ export interface EngineCandidate {
   horizonUpperUsd?: number | undefined;
   /** Comparable switch minus stay, including rebuilds, not two upper bounds. */
   horizonDeltaUsd?: number | undefined;
+  /** One-request switch minus stay with a supported cache return cost. */
+  shortDeltaUsd?: number | undefined;
 }
 
 export type AutoRestriction =
@@ -82,6 +89,84 @@ export const activityPool = (
   );
 };
 
+export const adequate = (
+  candidate: EngineCandidate,
+  demand: number,
+): candidate is EngineCandidate & { score: number } =>
+  validScore(candidate.score) && candidate.score >= demand;
+
+const preferredPlan = (candidate: EngineCandidate, mode: RouterMode): boolean =>
+  candidate.billing === 'plan' &&
+  (mode === 'cost' || priceKnown(candidate.horizonUpperUsd));
+
+const headroom = (mode: RouterMode, demand: number, score: number): number =>
+  mode === 'quality' && demand >= 2 ? Math.min(score, demand + 0.5) : 0;
+
+/** Short economics can break a fit, not replace capability or payment priority. */
+export const sameFitPriority = (
+  candidate: EngineCandidate,
+  target: EngineCandidate,
+  mode: RouterMode,
+  demand: number,
+): boolean =>
+  adequate(candidate, demand) &&
+  adequate(target, demand) &&
+  headroom(mode, demand, candidate.score) ===
+    headroom(mode, demand, target.score) &&
+  preferredPlan(candidate, mode) === preferredPlan(target, mode);
+
+const effortIndex = (candidate: EngineCandidate): number =>
+  candidate.effort === undefined
+    ? -1
+    : THINKING_LEVELS.indexOf(candidate.effort);
+
+/** Compare the immutable primaries only, preserving billing preference. */
+export const preferEffort = (
+  candidates: readonly EngineCandidate[],
+  ranked: EngineCandidate,
+  incumbent: EngineCandidate | undefined,
+  mode: RouterMode,
+  demand: number,
+): EngineCandidate => {
+  if (mode === 'quality' || !adequate(ranked, demand)) return ranked;
+  const reference = incumbent ?? ranked;
+  const current = effortIndex(reference);
+  if (!reference.modelId || current < 0 || !validScore(reference.score))
+    return ranked;
+  // Step up only if the current effort is insufficient.
+  if (incumbent && adequate(incumbent, demand)) return ranked;
+  let best: EngineCandidate | undefined;
+  let lowest = incumbent ? THINKING_LEVELS.length : current;
+  for (const candidate of candidates) {
+    const effort = effortIndex(candidate);
+    if (
+      candidate.modelId !== reference.modelId ||
+      effort < 0 ||
+      effort >= lowest ||
+      !adequate(candidate, demand) ||
+      preferredPlan(candidate, mode) !== preferredPlan(ranked, mode)
+    )
+      continue;
+    if (incumbent) {
+      if (effort <= current) continue;
+    } else {
+      const price = candidate.horizonUpperUsd;
+      const referencePrice = ranked.horizonUpperUsd;
+      // Less effort is a fit adjustment, not authority to spend more or
+      // to treat an unpriced candidate as cheaper.
+      if (
+        !priceKnown(price) ||
+        !priceKnown(referencePrice) ||
+        price > referencePrice
+      )
+        continue;
+    }
+    best = candidate;
+    lowest = effort;
+  }
+  return best ?? ranked;
+};
+
 interface Rank {
   candidate: EngineCandidate;
   unmet: number;
@@ -112,11 +197,8 @@ export const rankCandidates = (
     const rank = {
       candidate,
       unmet: Math.max(0, demand - score),
-      headroom:
-        mode === 'quality' && demand >= 2 ? Math.min(score, demand + 0.5) : 0,
-      plan:
-        candidate.billing === 'plan' &&
-        (mode === 'cost' || priceKnown(horizonUpperUsd)),
+      headroom: headroom(mode, demand, score),
+      plan: preferredPlan(candidate, mode),
       price: priceKnown(horizonUpperUsd)
         ? horizonUpperUsd
         : Number.POSITIVE_INFINITY,

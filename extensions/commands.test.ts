@@ -128,14 +128,15 @@ const setup = (mutate?: (state: MutableCommandState) => void) => {
     isCurrentContext: () => true,
     runtimeActions: () => runtime,
     exportReplay: runtime.exportReplay,
-    persistState: vi.fn(),
+    persistState: vi.fn(() => true),
     updateStatus: vi.fn(),
     clearDebugHistory: vi.fn((ctx: ExtensionContext) => {
       state.debugHistory = [];
       actions.persistState();
       actions.updateStatus(ctx);
+      return true;
     }),
-    reloadConfig: vi.fn(),
+    reloadConfig: vi.fn(() => true),
     ensureValidActiveRouterProfile: vi.fn(),
     switchToRouterProfile: vi.fn().mockResolvedValue(true),
     syncPiThinkingLevel: vi.fn(),
@@ -224,6 +225,7 @@ describe('/router surface', () => {
       'routes',
       'classifier',
       'usage',
+      'report',
       'settings',
       'profile',
       'off',
@@ -382,6 +384,20 @@ describe('/router status', () => {
       title: 'Router log: off; /router log on collects new decisions',
       lines: expect.arrayContaining(['Recent decisions:']),
     });
+  });
+
+  it('writes the shareable report outside model context', async () => {
+    const { run, pi, ctx, cmd } = setup();
+    Object.assign(ctx, { mode: 'tui' });
+    await run('report');
+    expect(pi.appendEntry).toHaveBeenCalledWith('router-output', {
+      title: 'Router report',
+      lines: expect.arrayContaining([
+        expect.stringContaining('Retained branch only'),
+      ]),
+    });
+    expect(pi.sendMessage).not.toHaveBeenCalled();
+    expect(cmd.complete('rep')).toContain('report');
   });
 
   it('keeps one-line confirmations as notices in the TUI', async () => {
@@ -667,7 +683,7 @@ describe('/router widget and reload', () => {
     const { run, actions, ctx, lastNotice } = setup();
     await run('reload');
     expect(actions.reloadConfig).toHaveBeenCalledWith(ctx, {
-      preserveDebug: true,
+      manual: true,
       deferStatus: true,
     });
     expect(actions.ensureValidActiveRouterProfile).toHaveBeenCalledWith(ctx);

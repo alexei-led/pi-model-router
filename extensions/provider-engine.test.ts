@@ -1,4 +1,5 @@
 import type { CacheRetention, Context } from '@earendil-works/pi-ai';
+import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizeConfig } from './config';
 import { selectEngineRoute } from './engine/selection';
@@ -533,6 +534,289 @@ describe('successful native evidence', () => {
     },
   );
 
+  it.each([
+    ['auto', 0.8, 'primary', 'primary'],
+    ['auto', 0.95, 'small', 'small'],
+    ['shadow', 0.8, 'small', 'primary'],
+  ] as const)(
+    'binds live effort rungs and replays %s at %s confidence',
+    async (engine, confidence, served, adaptive) => {
+      const s = fixture(engine);
+      s.profile.low = { model: 'test/primary', thinking: 'low' };
+      s.profile.high = { model: 'test/primary', thinking: 'medium' };
+      s.profile.medium = { model: 'test/small', thinking: 'medium' };
+      s.profile.switchPolicy = { upgradeVotes: 1 };
+      required(s.modelsByName.primary).capability = { low: 1, medium: 2 };
+      required(s.modelsByName.small).capability = { medium: 3 };
+      const away = required(s.registry.find('test', 'small'));
+      away.cost.input = 5;
+      away.cost.cacheRead = 0.5;
+      away.contextWindow = 128_000;
+      required(s.registry.find('test', 'primary')).cost.output = 100;
+      const reply = message({ model: 'primary' });
+      Object.assign(reply.usage, {
+        input: 1,
+        output: 1_000,
+        totalTokens: 1_001,
+      });
+      s.delegate.mockReturnValueOnce(
+        events({ type: 'done', reason: 'stop', message: reply }),
+      );
+      s.answer.tier = 'low';
+      expect((await s.turn()).model).toBe('primary');
+      const initial = s.snapshot().input;
+      expect(initial.advice).toMatchObject({
+        tier: 'low',
+        topChoiceConfidence: 0.8,
+      });
+      const startingRung = required(
+        initial.candidates.find((c) => c.tier === 'low' && !c.cell),
+      );
+      const nextRung = required(
+        initial.candidates.find((c) => c.tier === 'high' && !c.cell),
+      );
+      expect(nextRung.horizonUpperUsd).toBeGreaterThan(0);
+      expect(startingRung).toMatchObject({
+        effort: 'low',
+        modelId: nextRung.modelId,
+        horizonUpperUsd: nextRung.horizonUpperUsd,
+        score: 1,
+      });
+      expect(s.snapshot().result.servedId).toBe(startingRung.id);
+      expect(s.delegate.mock.calls[0]?.[2]?.reasoning).toBe('low');
+      s.answer.tier = 'medium';
+      s.answer.confidence = confidence;
+      expect((await s.turn()).model).toBe(served);
+      expect(s.delegate.mock.calls[1]?.[2]?.reasoning).toBe('medium');
+      expect(s.delegate).toHaveBeenCalledTimes(2);
+      expect(s.classify).toHaveBeenCalledTimes(2);
+
+      const { input, result, routes } = s.snapshot();
+      const choice = engine === 'shadow' ? result.shadow : result;
+      const selected = required(routes.find((r) => r.id === choice?.servedId));
+      expect(selected.pair.model).toBe(`test/${adaptive}`);
+      const incumbent = required(
+        input.candidates.find((c) => c.id === input.incumbentId),
+      );
+      const preferred = required(
+        input.candidates.find((c) => c.tier === 'high' && !c.cell),
+      );
+      expect(preferred.modelId).toBe(incumbent.modelId);
+      expect(preferred.effort).toBe('medium');
+      const replay = replayDecision(s.decision());
+      const compared =
+        engine === 'shadow'
+          ? replay.step.baseline.shadow
+          : replay.step.baseline;
+      expect(compared?.servedTier).toBe(
+        adaptive === 'primary' ? 'high' : 'medium',
+      );
+    },
+  );
+
+  it.each([
+    ['auto', undefined, 0, 'deep', 'payback'],
+    ['auto', 'apply', 0, 'deep', 'payback'],
+    ['auto', 'shadow', 0, 'small', 'ranked'],
+    ['auto', 'off', 0, 'small', 'ranked'],
+    ['shadow', undefined, 0, 'small', 'payback'],
+    ['auto', undefined, 1, 'deep', 'payback'],
+  ] as const)(
+    'uses a scoped short return for %s with returnRule=%s and lookback=%i',
+    async (engine, returnRule, lookbackRequests, served, reason) => {
+      const s = fixture(engine);
+      s.profile.switchPolicy = {
+        minDwellRequests: 0,
+        downgradeVotes: 1,
+        returnRule,
+        horizonRequests: 20,
+      };
+      required(s.modelsByName.deep).cache = {
+        mode: 'explicit',
+        lookbackRequests,
+      };
+      required(s.registry.find('test', 'small')).cost.input = 0.5;
+      for (const target of s.models) target.contextWindow = 128_000;
+      const reply = message({ model: 'deep' });
+      Object.assign(reply.usage, {
+        input: 1,
+        cacheWrite: 99_998,
+        output: 0,
+        totalTokens: 99_999,
+      });
+      s.delegate.mockReturnValueOnce(
+        events({ type: 'done', reason: 'stop', message: reply }),
+      );
+      s.answer.tier = 'high';
+      expect((await s.turn()).model).toBe('deep');
+      s.answer.tier = 'low';
+      s.answer.phase = 'report';
+      expect((await s.turn('go')).model).toBe(served);
+      expect(s.delegate).toHaveBeenCalledTimes(2);
+      expect(s.classify).toHaveBeenCalledTimes(2);
+      const { input } = s.snapshot();
+      expect(input.advice?.shortWork).toBe(true);
+      const small = required(
+        input.candidates.find((c) => c.id === s.route('small').id),
+      );
+      if (returnRule === 'off' || lookbackRequests === 1)
+        expect(small.shortDeltaUsd).toBeUndefined();
+      else expect(small.shortDeltaUsd).toBeGreaterThan(0);
+      // A loss at the long lookback does not establish loss after just one request.
+      if (lookbackRequests === 1)
+        expect(s.route('small').comparison?.returnPenaltyUsd).toBeGreaterThan(
+          0,
+        );
+      if (returnRule !== 'apply') expect(small.horizonDeltaUsd).toBeLessThan(0);
+      const { step } = replayDecision(s.decision());
+      expect(
+        engine === 'shadow' ? step.baseline.shadow : step.baseline,
+      ).toMatchObject({ reason });
+    },
+  );
+
+  it.each([
+    ['auto', 'report', 'small', 'low'],
+    ['auto', 'execute', 'primary', 'medium'],
+    ['shadow', 'report', 'small', 'low'],
+  ] as const)(
+    'chooses a paying short competitor for %s %s in the same matrix',
+    async (engine, phase, served, adaptiveTier) => {
+      const s = fixture(engine);
+      s.profile.switchPolicy = {
+        horizonRequests: 20,
+        minDwellRequests: 0,
+        downgradeVotes: 1,
+      };
+      required(s.modelsByName.deep).cache = {
+        mode: 'automatic',
+        lookbackRequests: 0,
+      };
+      required(s.modelsByName.primary).cache = { mode: 'explicit' };
+      required(s.modelsByName.primary).capability = { medium: 1 };
+      for (const model of s.models) model.contextWindow = 128_000;
+      Object.assign(required(s.registry.find('test', 'deep')).cost, {
+        input: 3,
+        cacheRead: 2,
+      });
+      Object.assign(required(s.registry.find('test', 'primary')).cost, {
+        cacheWrite: 3,
+        cacheRead: 0.1,
+      });
+      Object.assign(required(s.registry.find('test', 'small')).cost, {
+        input: 0.3,
+        cacheRead: 0.3,
+      });
+      const reply = message({ model: 'deep' });
+      Object.assign(reply.usage, {
+        input: 99_999,
+        output: 0,
+        totalTokens: 99_999,
+      });
+      s.delegate.mockReturnValueOnce(
+        events({ type: 'done', reason: 'stop', message: reply }),
+      );
+      s.answer.tier = 'high';
+      expect((await s.turn()).model).toBe('deep');
+      s.answer.tier = 'low';
+      s.answer.phase = phase;
+      const next = await s.turn('go');
+      const { input, result } = s.snapshot();
+      const primary = required(
+        input.candidates.find((c) => c.id === s.route('primary').id),
+      );
+      const small = required(
+        input.candidates.find((c) => c.id === s.route('small').id),
+      );
+      expect(primary.horizonUpperUsd).toBeLessThan(
+        required(small.horizonUpperUsd),
+      );
+      if (phase === 'report') {
+        expect(primary.shortDeltaUsd).toBeGreaterThan(0);
+        expect(small.shortDeltaUsd).toBeLessThan(0);
+      } else {
+        expect(primary.shortDeltaUsd).toBeUndefined();
+        expect(small.shortDeltaUsd).toBeUndefined();
+      }
+      expect(next.model).toBe(served);
+      const compared = engine === 'shadow' ? result.shadow : result;
+      expect(compared?.servedId).toBe(
+        adaptiveTier === 'low' ? small.id : primary.id,
+      );
+      if (engine === 'shadow') expect(result.servedId).toBe(input.tableId);
+      expect(s.delegate).toHaveBeenCalledTimes(2);
+      expect(s.classify).toHaveBeenCalledTimes(2);
+      const replay = replayDecision(s.decision());
+      const replayed =
+        engine === 'shadow'
+          ? replay.step.baseline.shadow
+          : replay.step.baseline;
+      expect(replayed?.servedTier).toBe(adaptiveTier);
+    },
+  );
+
+  it.each([
+    [0.89, 'deep', 'payback'],
+    [0.95, 'primary', 'ranked'],
+  ] as const)(
+    'permits only decisive advice to override positive short cost for an already adequate incumbent (%f)',
+    async (confidence, served, reason) => {
+      const s = fixture();
+      delete s.profile.high;
+      s.profile.low = { model: 'test/deep', thinking: 'low' };
+      s.profile.switchPolicy = { upgradeVotes: 1, horizonRequests: 20 };
+      Object.assign(required(s.modelsByName.deep), {
+        cache: { mode: 'automatic', lookbackRequests: 0 },
+        capability: { low: 2 },
+      });
+      Object.assign(required(s.modelsByName.primary), {
+        cache: { mode: 'explicit' },
+        capability: { medium: 3 },
+      });
+      for (const model of s.models) model.contextWindow = 128_000;
+      Object.assign(required(s.registry.find('test', 'deep')).cost, {
+        input: 3,
+        cacheRead: 2,
+        output: 100,
+      });
+      Object.assign(required(s.registry.find('test', 'primary')).cost, {
+        cacheWrite: 45,
+        cacheRead: 0.1,
+        output: 1,
+      });
+      const reply = message({ model: 'deep' });
+      Object.assign(reply.usage, {
+        input: 99_999,
+        output: 10_000,
+        totalTokens: 109_999,
+      });
+      s.delegate.mockReturnValueOnce(
+        events({ type: 'done', reason: 'stop', message: reply }),
+      );
+      s.answer.tier = 'low';
+      expect((await s.turn()).model).toBe('deep');
+      s.answer.tier = 'medium';
+      s.answer.phase = 'report';
+      s.answer.confidence = confidence;
+      const next = await s.turn('go');
+      const { input, result } = s.snapshot();
+      expect(input.advice).toMatchObject({
+        shortWork: true,
+        tier: 'medium',
+        topChoiceConfidence: confidence,
+      });
+      expect(
+        input.candidates.find((c) => c.id === input.incumbentId)?.score,
+      ).toBe(2);
+      expect(
+        input.candidates.find((c) => c.id === s.route('primary').id)
+          ?.shortDeltaUsd,
+      ).toBeGreaterThan(0);
+      expect(result.reason).toBe(reason);
+      expect(next.model).toBe(served);
+    },
+  );
+
   it('gates upgrades using fresh accepted votes and counts only completed generations', async () => {
     const s = fixture();
     expect((await s.turn()).model).toBe('primary');
@@ -614,7 +898,7 @@ describe('successful native evidence', () => {
       s.answer.tier = 'high';
       expect((await s.turn()).model).toBe('deep');
       s.answer.tier = 'low';
-      s.answer.phase = 'report';
+      s.answer.phase = 'execute';
       const result = await s.turn('go');
       const { input } = s.snapshot();
       const stay = required(
@@ -654,6 +938,70 @@ describe('successful native evidence', () => {
     expect(s.route('small').comparison).toBeUndefined();
   });
 
+  it('does not quote a short return based on a phase before a later notification', async () => {
+    const s = fixture();
+    const manager = SessionManager.inMemory();
+    s.state.lastExtensionContext = {
+      ...required(s.state.lastExtensionContext),
+      sessionManager: manager,
+    };
+    s.profile.switchPolicy = { minDwellRequests: 0, downgradeVotes: 1 };
+    required(s.modelsByName.deep).cache = {
+      mode: 'automatic',
+      lookbackRequests: 0,
+    };
+    const goal = {
+      role: 'user' as const,
+      content: 'work on the original goal',
+      timestamp: 1,
+    };
+    manager.appendMessage(goal);
+    s.answer.tier = 'high';
+    const { result: first } = await consume(s.stream({ messages: [goal] }));
+    expect(first.model).toBe('deep');
+    manager.appendMessage(first);
+    const next = {
+      role: 'user' as const,
+      content: 'continue that goal',
+      timestamp: 2,
+    };
+    manager.appendMessage(next);
+    manager.appendCustomMessageEntry(
+      'subagent-notify',
+      'background check finished',
+      true,
+    );
+    const entry = required(manager.getBranch().at(-1));
+    const notification = {
+      role: 'user' as const,
+      content: 'background check finished',
+      timestamp: Date.parse(entry.timestamp),
+    };
+    Object.assign(s.answer, {
+      tier: 'low',
+      phase: 'report',
+      relation: 'continuation',
+    });
+    const { result } = await consume(
+      s.stream({ messages: [goal, first, next, notification] }),
+    );
+    const { input } = s.snapshot();
+    expect(input.continuing).toBe(true);
+    expect(input.advice).toMatchObject({
+      tier: 'low',
+      semanticProgress: false,
+    });
+    expect(input.advice?.shortWork).toBeUndefined();
+    expect(
+      input.candidates.every(
+        (candidate) => candidate.shortDeltaUsd === undefined,
+      ),
+    ).toBe(true);
+    expect(s.snapshot().result.reason).toBe('progress');
+    expect(result.model).toBe('deep');
+    expect(s.classify).toHaveBeenCalledTimes(2);
+  });
+
   it('requires fresh semantic progress, probability and payback to downgrade a continuing goal', async () => {
     const s = fixture();
     s.profile.switchPolicy = { minDwellRequests: 0, downgradeVotes: 1 };
@@ -662,7 +1010,7 @@ describe('successful native evidence', () => {
     s.answer.tier = 'low';
     expect((await s.turn('tests passed; commit')).model).toBe('deep');
     expect(s.snapshot().result.reason).toBe('progress');
-    s.answer.phase = 'report';
+    s.answer.phase = 'execute';
     expect((await s.turn()).model).toBe('small');
     expect(s.route('small').comparison?.horizonDeltaUsd).toBeLessThan(0);
     expect(s.snapshot().input.advice).toMatchObject({
@@ -1090,7 +1438,10 @@ describe('matrix and dispatch boundaries', () => {
   });
 });
 
-const reviewLoop = (engine: RoutingEngine = 'auto') => {
+const reviewLoop = (
+  engine: RoutingEngine = 'auto',
+  usage?: ReturnType<typeof message>['usage'],
+) => {
   const s = fixture(engine);
   required(s.config.advisor).reviewEveryRequests = 2;
   s.history.messages.push(...userContext().messages);
@@ -1100,6 +1451,7 @@ const reviewLoop = (engine: RoutingEngine = 'auto') => {
       reason: 'toolUse',
       message: message({
         model: target.id,
+        ...(usage ? { usage } : {}),
         stopReason: 'toolUse',
         content: [
           {
@@ -1276,8 +1628,15 @@ describe('background review movement', () => {
     await s.advance();
     await s.waitForReviews(1);
     expect((await s.advance()).model).toBe('deep');
-    expect(s.snapshot().input.advice?.semanticProgress).toBe(false);
-    expect(s.snapshot().result.reason).toBe('progress');
+    const { input, result } = s.snapshot();
+    expect(input.advice?.semanticProgress).toBe(false);
+    expect(input.advice?.shortWork).toBeUndefined();
+    expect(
+      input.candidates.every(
+        (candidate) => candidate.shortDeltaUsd === undefined,
+      ),
+    ).toBe(true);
+    expect(result.reason).toBe('progress');
   });
 
   it.each(['fallback', 'failure', 'reset'] as const)(
@@ -1300,6 +1659,31 @@ describe('background review movement', () => {
       expect(s.classify).toHaveBeenCalledTimes(2);
     },
   );
+});
+
+it('honors observed cache misses under the cold credit cap during an effort-stepped native loop', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const usage = { ...message().usage, input: 100, output: 0, totalTokens: 100 };
+  const s = reviewLoop('auto', usage);
+  s.config.advisor = undefined;
+  s.history.messages.splice(0, 1, ...userContext('a').messages);
+  s.profile.coldCreditCapUsd = 0.00005;
+  Object.assign(required(s.modelsByName.primary), {
+    billing: 'credits',
+    effortCacheSharing: 'shared',
+  });
+  s.state.takeQueuedEffort = vi.fn().mockReturnValueOnce('up');
+
+  for (let index = 0; index < 4; index++) {
+    expect((await s.advance()).model).toBe('primary');
+    expect(s.delegate.mock.calls.at(-1)?.[2]?.reasoning).toBe('high');
+  }
+  expect((await s.advance()).model).toBe('fallback');
+  expect(s.delegate.mock.calls.at(-1)?.[2]?.reasoning).toBe('low');
+  expect(
+    s.snapshot().routes.some(({ pair }) => pair.model === 'test/primary'),
+  ).toBe(false);
+  expect(s.classify).not.toHaveBeenCalled();
 });
 
 it('reprices a warm credit target after its TTL expires before final dispatch', async () => {

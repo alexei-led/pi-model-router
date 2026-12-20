@@ -331,16 +331,21 @@ A change of cell with identical model and effective effort needs no gate.
 
 - **Upgrade:** wait for votes, not dwell. A confident top-choice recommendation
   above the incumbent can move immediately at `strongAdviceConfidence`, or
-  when both the recommendation and target jump at least two tiers. Cumulative
-  probability alone cannot trigger this exception.
+  when both the recommendation and target jump at least two tiers. Strong
+  relevant advice can override the short cost check even when the incumbent
+  already meets demand. Cumulative probability alone cannot trigger this exception.
 - **Downgrade:** require fresh accepted activity and phase evidence of progress
   (`verify`, `execute` or `report`), sufficient route probability, votes, dwell
-  and a strictly cheaper estimated horizon. Probability is the chosen option's
+  and a strictly cheaper applicable estimate. Probability is the chosen option's
   mass or the cumulative mass for a cumulative choice, not the confidence score.
   A new notification or stale phase cannot establish progress. Without activity
   and phase questions a same-task downgrade can therefore stay held.
-- **Equal capability:** require dwell and a strictly cheaper horizon. An unknown
-  or break-even comparison cannot establish payback.
+- **Equal capability:** require dwell and a strictly cheaper applicable estimate.
+
+The estimate is normally the horizon. In Auto, fresh accepted `verify` or
+`report` evidence uses a one-request-away-and-back estimate by default for
+optional moves; explicit `returnRule: off` or `shadow` leaves the horizon gate
+in effect. Unknown and break-even comparisons cannot establish payback.
 
 Use **Now → Candidates** to compare target versus selection and **Settings**
 for effective thresholds. `votes`, `progress`, `mass`, `dwell` and `payback`

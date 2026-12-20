@@ -68,6 +68,12 @@ export const bindEngine = (selection: Selection) => {
   const diagnostics = advised.decision.classification;
   const activity = advised.decision.activity;
   const tier = advised.plan.tier;
+  const phase =
+    selection.progressAllowed &&
+    diagnostics?.activityOutcome === 'selected' &&
+    diagnostics.phaseOutcome === 'selected'
+      ? diagnostics.phase
+      : undefined;
   const advice =
     !bypass && diagnostics
       ? {
@@ -85,12 +91,8 @@ export const bindEngine = (selection: Selection) => {
               ? diagnostics.routeProbability
               : undefined,
           semanticProgress:
-            selection.progressAllowed &&
-            diagnostics.activityOutcome === 'selected' &&
-            diagnostics.phaseOutcome === 'selected' &&
-            (diagnostics.phase === 'verify' ||
-              diagnostics.phase === 'execute' ||
-              diagnostics.phase === 'report'),
+            phase === 'verify' || phase === 'execute' || phase === 'report',
+          shortWork: phase === 'verify' || phase === 'report' || undefined,
         }
       : undefined;
   const tablePair = pairFor(table);
@@ -127,6 +129,7 @@ export const bindEngine = (selection: Selection) => {
         plan.id;
     const quote = economics.quote(pair, mode, activity ?? plan.cell, {
       compare: !!actual,
+      shortWork: advice?.shortWork,
     });
     const route = {
       id,

@@ -89,7 +89,7 @@ export const ratingLine = (rating: CapabilityRating | undefined) => {
   if (!rating) return 'unrated';
   const label = `${rating.score}/3 · ${rating.origin} · ${rating.matched}`;
   return rating.origin === 'declaration'
-    ? label
+    ? `${label} · user-declared`
     : `${label} · ${rating.source} ${rating.date} · ${percent(rating.confidence)} confidence`;
 };
 
@@ -213,6 +213,7 @@ export const diagnosticLines = (
     references.filter((c) => !restrictions.get(c)),
     input.advice?.activity,
   );
+  const latest = history.toReversed().find((entry) => !entry.reviewOnly);
   for (const {
     id,
     pair,
@@ -244,6 +245,46 @@ export const diagnosticLines = (
           id === result.shadow?.proposedId && 'shadow proposed',
           id === result.shadow?.servedId && 'shadow selected',
           ratingLine(rating),
+          (() => {
+            if (
+              !candidate ||
+              !('modelId' in candidate) ||
+              typeof candidate.modelId !== 'string' ||
+              !candidate.modelId
+            )
+              return 'generation timing unknown (n=0; physical identity unavailable)';
+            if (!latest?.activity)
+              return 'generation timing unknown (n=0; activity unavailable)';
+            const samples = history
+              .filter(
+                (entry) =>
+                  entry.profile === latest.profile &&
+                  entry.activity === latest.activity &&
+                  entry.targetLabel === pair.model &&
+                  `${entry.targetProvider}/${entry.targetModelId}` ===
+                    pair.model &&
+                  entry.thinking === pair.thinking &&
+                  !entry.reviewOnly &&
+                  !entry.isGenerationFailed &&
+                  entry.generation?.attempts === 1 &&
+                  !entry.generation.modelMismatch &&
+                  entry.generation.delegatedThinking === pair.thinking &&
+                  typeof entry.generation.generationDurationMs === 'number' &&
+                  Number.isFinite(entry.generation.generationDurationMs) &&
+                  entry.generation.generationDurationMs >= 0,
+              )
+              .flatMap((entry) => {
+                const value = entry.generation?.generationDurationMs;
+                return value === undefined ? [] : [value];
+              })
+              .slice(-20)
+              .toSorted((a, b) => a - b);
+            const lower = samples[Math.floor((samples.length - 1) / 2)];
+            const upper = samples[Math.floor(samples.length / 2)];
+            return lower !== undefined && upper !== undefined
+              ? `generation median ${latency((lower + upper) / 2)} (n=${samples.length}; latest retained profile/activity, workloads vary)`
+              : 'generation timing unknown (n=0)';
+          })(),
           `cache ${price?.mode ?? 'unknown'} · ${estimate?.condition ?? 'unknown'}`,
           candidate && restrictions.get(candidate),
           input.advice &&

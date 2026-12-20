@@ -161,6 +161,79 @@ describe('routerReplay capture', () => {
     expect(recorder.encode()).toBe(before);
   });
 
+  it('reads a legacy v1 capture without adaptive facts', () => {
+    const trace = JSON.stringify({
+      version: 1,
+      truncated: false,
+      captures: [
+        {
+          selectedId: 'c0',
+          input: {
+            engine: 'table',
+            mode: 'balanced',
+            tableId: 'c0',
+            continuing: false,
+            dwellRequests: 0,
+            candidates: [{ id: 'c0', primaryId: 'p0', tier: 'medium' }],
+          },
+        },
+      ],
+    });
+    expect(routerReplay.compare(trace).steps[0]).toMatchObject({
+      matchesRecorded: true,
+      baseline: { servedId: 'c0' },
+    });
+  });
+
+  it('rekeys physical equality per capture, preserving distinct efforts and rejecting external identities', () => {
+    const recorder = routerReplay.createRecorder();
+    const facts = [
+      { ...low, modelId: 'PRIVATE/home', effort: 'low' as const },
+      { ...medium, modelId: 'PRIVATE/home', effort: 'medium' as const },
+      {
+        ...high,
+        modelId: 'PRIVATE/away',
+        effort: 'high' as const,
+        horizonUpperUsd: 0.5,
+      },
+    ];
+    const choices = {
+      advice: { sequence: 2, tier: 'medium', topChoiceConfidence: 0.8 },
+      policy: { upgradeVotes: 1 },
+      tableId: high.id,
+    } satisfies Partial<EngineInput>;
+    expect(recorder.record(snapshot({ ...choices, candidates: facts }))).toBe(
+      true,
+    );
+    expect(
+      recorder.record(snapshot({ ...choices, candidates: facts.toReversed() })),
+    ).toBe(true);
+    const trace = recorder.encode();
+    expect(trace).not.toContain('PRIVATE');
+    const rows = routerReplay.parse(trace).captures;
+    expect(rows.map((r) => r.input.candidates.map((c) => c.modelId))).toEqual([
+      ['m0', 'm0', 'm1'],
+      ['m0', 'm1', 'm1'],
+    ]);
+    expect(rows.map((r) => r.input.candidates.map((c) => c.effort))).toEqual([
+      ['low', 'medium', 'high'],
+      ['high', 'medium', 'low'],
+    ]);
+    expect(
+      routerReplay
+        .compare(trace)
+        .steps.map((step) => [step.matchesRecorded, step.baseline.servedTier]),
+    ).toEqual([
+      [true, 'medium'],
+      [true, 'medium'],
+    ]);
+    expect(() =>
+      routerReplay.parse(
+        trace.replace('"modelId":"m0"', '"modelId":"outside"'),
+      ),
+    ).toThrow(/^Invalid or oversized router replay\.$/u);
+  });
+
   it('uses local ordinals for each matrix and preserves shared primary identity', () => {
     const recorder = routerReplay.createRecorder();
     const shared = { ...medium, primaryId: low.primaryId };

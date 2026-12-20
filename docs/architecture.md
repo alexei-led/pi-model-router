@@ -235,8 +235,10 @@ Its text estimate does not guarantee a fit for images or oversized active turns.
 Fresh Pi SDK sessions use fresh extension factories, resource loaders and model
 runtimes. Router state is owned by the native session, not the transport
 `options.sessionId`; explicit transport IDs still pass through unchanged.
-Native lifecycle replacement/reload/shutdown aborts the old request lifetime,
-advances a request epoch and resets provider caches. Stale provider registrations
+Native lifecycle replacement, Pi `/reload` and shutdown abort the old request
+lifetime, advance a request epoch and reset provider caches. A failed or
+unchanged `/router reload` fences pending advice without replacing the physical
+owner; a valid in-flight reply can finish. Stale provider registrations
 and delayed advice/generation cannot mutate the replacement owner's controls,
 UI, persistence or cost. Foreign lifecycle events cannot take ownership of an
 initialized runtime. A new fork ignores foreign-owner (and legacy unowned)

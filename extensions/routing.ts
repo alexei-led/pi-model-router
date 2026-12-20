@@ -660,7 +660,7 @@ export const buildRouteMatrix = (
   activityRouting = true,
   pinnedTier?: RouterTier,
   mode?: {
-    mode: RouterMode;
+    mode?: RouterMode | undefined;
     budgetExceeded: boolean;
     recoverCostHigh?: boolean;
     /** Hard request policy applies before context fit and fallback promotion. */
@@ -678,7 +678,7 @@ export const buildRouteMatrix = (
   ].map((cell) => {
     // Pins and manual model picks bypass the mode.
     const moded: ModeCell =
-      mode && !pinnedTier
+      mode?.mode && !pinnedTier
         ? applyModeToCell(
             profile,
             cell.profile,
