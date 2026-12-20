@@ -67,7 +67,7 @@ const catalog: Model<Api>[] = [
 const findModel = (provider: string, id: string) =>
   catalog.find((entry) => entry.provider === provider && entry.id === id);
 
-const JEV = 'typesafe/jev-1.14.0';
+const JEV = 'typesafe/jev-1.16.0';
 type ConfigFile = RawRouterConfig & { advisor?: Record<string, unknown> };
 const reference: ConfigFile = JSON.parse(
   readFileSync(
@@ -143,7 +143,7 @@ const registry = (outcome: Outcome, activity: string) =>
     findOfType: () => ({
       type: 'classifier',
       provider: 'typesafe',
-      id: 'jev-1.14.0',
+      id: 'jev-1.16.0',
       name: 'Jev',
       api: 'typesafe-system-one',
       baseUrl: 'https://fixture.invalid',
