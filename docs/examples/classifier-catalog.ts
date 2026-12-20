@@ -59,8 +59,8 @@ export default (pi: ExtensionAPI): void => {
       typesafe,
       classifier(
         'typesafe',
-        'jev-1.14.0',
-        'Jev 1.14',
+        'jev-1.16.0',
+        'Jev 1.16',
         'typesafe-system-one',
         'https://api.typesafe.ai/v1/',
         0.042,

@@ -17,7 +17,7 @@ A model appearing in the catalog does not prove that its credentials or server w
 | Clef 2 | `openrouter/cloudflare/clef-2` | OpenRouter, not the direct Workers AI provider |
 | Jev via OpenRouter | `openrouter/typesafe/jev-1.14` | OpenRouter, not the direct TypeSafe provider |
 | Microsoft Decision | `github-copilot/microsoft-decision-1` | GitHub Copilot via Pi |
-| Jev 1.14, pinned version    | `typesafe/jev-1.14.0`                             | Register if absent; TypeSafe API key                             |
+| Jev 1.16, pinned version    | `typesafe/jev-1.16.0`                             | Register if absent; TypeSafe API key                             |
 | Jev, provider-managed alias | `typesafe/jev-latest`                             | Pi's built-in TypeSafe classifier; alias can change              |
 | Clef                        | `cloudflare-workers-ai/@cf/cloudflare/clef`       | Cloudflare API key and account ID                                |
 | Clef Flash                  | `cloudflare-workers-ai/@cf/cloudflare/clef-flash` | Same Cloudflare credentials                                      |
@@ -37,13 +37,13 @@ OpenRouter Clef 2. These are [registration checks](examples/router-026/README.md
 not provider tests. Keep only the approval you intend to grant. A generation
 registration does not establish a text classifier with the same name.
 
-### Pinning Jev 1.14
+### Pinning Jev 1.16
 
-Use `typesafe/jev-1.14.0` to request that exact version.
+Use `typesafe/jev-1.16.0` to request that exact version.
 Do not assume `jev-latest` or `jev-preview` stays on a particular version.
 Check [TypeSafe's model documentation](https://docs.typesafe.ai/models).
 
-The reference configuration selects Jev 1.14 as an example but leaves the advisor
+The reference configuration selects Jev 1.16 as an example but leaves the advisor
 disabled. The router itself has no default classifier. A configured reference
 does not register a missing model or enable external requests.
 
@@ -60,7 +60,7 @@ leave advice disabled to use the configured eligible baseline.
 
 The router package does not install extra provider catalogs. For Pi **1.3+**,
 the optional [classifier catalog example](examples/classifier-catalog.ts)
-adds Jev 1.14, Clef Omni and local Ollama/Nimble. It reuses Pi's native API
+adds Jev 1.16, Clef Omni and local Ollama/Nimble. It reuses Pi's native API
 implementations and preserves their built-in catalogs. Pi's `models.json`
 overrides still apply.
 
@@ -166,7 +166,7 @@ Merge these settings with your existing profiles, or adapt this complete example
   "debug": true,
   "advisor": {
     "enabled": true,
-    "model": "typesafe/jev-1.14.0",
+    "model": "typesafe/jev-1.16.0",
     "timeoutMs": 10000,
     "reviewEveryRequests": 4,
     "confidenceThreshold": 0.65,
@@ -177,7 +177,7 @@ Merge these settings with your existing profiles, or adapt this complete example
   "profiles": {
     "personal": {
       "advisor": {
-        "models": ["typesafe/jev-1.14.0"]
+        "models": ["typesafe/jev-1.16.0"]
       },
       "high": {
         "model": "openai-codex/gpt-6.2-sol",
@@ -253,7 +253,7 @@ For example, merge these fields into the existing user configuration:
     "personal": {
       "advisor": {
         "models": [
-          "typesafe/jev-1.14.0",
+          "typesafe/jev-1.16.0",
           "cloudflare-workers-ai/@cf/cloudflare/clef-omni"
         ]
       }
@@ -524,7 +524,7 @@ The router retains allowlisted local model identity, numeric usage/cost diagnost
 | Selecting a model still does not run it                  | The inspector cannot enable the advisor or grant approval. Update user configuration, then `/router reload`.                                                                                      |
 | Enabled and approved, but no classifier call             | Check pins, budget, eligible plan count and the [outage cooldown](#temporary-classifier-outages).                                                                                     |
 | The model name does not change                           | Tiers can use one physical model with different effort. Inspect actual tier/effort in Now, not only Pi's logical `router/<profile>` label.                                                        |
-| Jev still uses 1.13                                      | Use the pinned `typesafe/jev-1.14.0` reference instead of assuming `jev-latest` resolves to 1.14.                                                                                                 |
+| Jev still uses 1.13                                      | Use the pinned `typesafe/jev-1.16.0` reference instead of assuming `jev-latest` resolves to 1.16.                                                                                                 |
 | Ollama is listed but requests fail                       | Confirm the server is running, Nimble is downloaded, and the configured endpoint supports `/v1/systemone`. A catalog entry is not a server health check.                                          |
 | Usage has zero retained decisions                        | Run `/router log on` and send a new request. Old history is not reconstructed.                                                                                                                    |
 | Legacy `jev` settings load but routing stays at baseline | Follow the [migration steps](user-guide.md#from-011x-to-012x). Retired provider settings do not enable the current advisor.                                                                       |

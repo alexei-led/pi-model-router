@@ -52,7 +52,7 @@ flowchart LR
 Configure classifier credentials in Pi and approve its exact `provider/model` reference per profile. Credential masking is best effort. Selected text can still contain private data. Without an advisor, it uses a compatible local route.
 [Supported models, credentials and configuration →](docs/classifier-advisor.md)
 
-The [reference config](model-router.example.json) selects pinned Jev 1.14 but leaves advice disabled until you opt in.
+The [reference config](model-router.example.json) selects pinned Jev 1.16 but leaves advice disabled until you opt in.
 Missing catalog entries need a Pi provider extension; the [optional catalog example](docs/classifier-advisor.md#1-register-missing-classifier-entries) requires Pi 1.3+.
 The router never combines classifiers or fails over to another one.
 
