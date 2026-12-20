@@ -23,7 +23,7 @@
   "debug": false,
   "advisor": {
     "enabled": false,
-    "model": "typesafe/jev-1.14.0",
+    "model": "typesafe/jev-1.16.0",
     "timeoutMs": 10000,
     "reviewEveryRequests": 4,
     "confidenceThreshold": 0.65,
@@ -59,7 +59,7 @@
     "personal": {
       "mode": "balanced",
       "advisor": {
-        "models": ["typesafe/jev-1.14.0"]
+        "models": ["typesafe/jev-1.16.0"]
       },
       "baselineTier": "medium",
       "high": {
@@ -118,7 +118,7 @@
       "activityPreset": "auto",
       "mode": "balanced",
       "advisor": {
-        "models": ["typesafe/jev-1.14.0"]
+        "models": ["typesafe/jev-1.16.0"]
       },
       "micro": {
         "model": "openai-codex/gpt-6-luna",
