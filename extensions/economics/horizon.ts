@@ -215,3 +215,21 @@ export const priceSwitch = (
     appliedSwitchUsd,
   };
 };
+
+/** The current reuse projection must use one request away. A cold or
+ * unobserved return is not proof of a zero incremental cost. */
+export const priceShortSwitchDelta = (
+  current: PriceCandidate,
+  proposed: PriceCandidate,
+  workload: Workload,
+): number | undefined => {
+  const comparison = priceSwitch(current, proposed, {
+    ...workload,
+    horizonRequests: 1,
+  });
+  if (!comparison) return undefined;
+  return cacheScope(current) === cacheScope(proposed) ||
+    comparison.stay.mode === 'disabled'
+    ? comparison.firstDeltaUsd
+    : comparison.adjustedDeltaUsd;
+};

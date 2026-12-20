@@ -371,6 +371,7 @@ const atMost = (a: RoutingDecision, b: RoutingDecision) => {
 };
 
 const rows: Row[] = [];
+// Thousands of matrix decisions share setup; allow for instrumented CI under load.
 beforeAll(async () => {
   for (const key of Object.keys(PROFILES) as ProfileKey[])
     for (const modifier of MODIFIERS)
@@ -387,7 +388,7 @@ beforeAll(async () => {
             );
           rows.push({ key, modifier, outcome, activity, decisions });
         }
-});
+}, 30_000);
 
 const engineRows = () => {
   const inputFor = (

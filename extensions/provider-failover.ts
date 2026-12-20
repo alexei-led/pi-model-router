@@ -249,6 +249,7 @@ export const createProviderHolds = (now = Date.now) => {
   };
   return {
     now,
+    clear: () => holds.clear(),
     activeHolds: () => {
       const time = now();
       return [...holds.values()]

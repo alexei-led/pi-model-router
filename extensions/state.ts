@@ -385,6 +385,12 @@ const snapshotGeneration = (
     result.delegatedThinking = value.delegatedThinking;
   if (isThinkingLevel(value.messageThinking))
     result.messageThinking = value.messageThinking;
+  if (
+    result.attempts === 1 &&
+    result.delegatedThinking !== undefined &&
+    isAmount(value.generationDurationMs)
+  )
+    result.generationDurationMs = value.generationDurationMs;
   const shadow = value.shadow;
   if (
     isObjectRecord(shadow) &&

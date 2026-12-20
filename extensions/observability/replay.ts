@@ -66,6 +66,7 @@ const capture = (
     return;
   const ids = new Map<string, string>();
   const primaries = new Map<string, string>();
+  const models = new Map<string, string>();
   const project = (c: EngineCandidate): EngineCandidate => {
     if (
       (c.autoUse !== undefined && !isObjectRecord(c.autoUse)) ||
@@ -80,9 +81,17 @@ const capture = (
     const primaryId = primaries.get(c.primaryId) ?? `p${primaries.size}`;
     ids.set(c.id, id);
     primaries.set(c.primaryId, primaryId);
+    let modelId: string | undefined;
+    if (c.modelId !== undefined) {
+      if (typeof c.modelId !== 'string' || !c.modelId) throw invalid();
+      modelId = models.get(c.modelId) ?? `m${models.size}`;
+      models.set(c.modelId, modelId);
+    }
     return {
       id,
       primaryId,
+      modelId,
+      effort: c.effort,
       tier: c.tier,
       cell: c.cell,
       activityEligible: c.activityEligible,
@@ -93,6 +102,7 @@ const capture = (
       coldFirstUsd: c.coldFirstUsd,
       horizonUpperUsd: c.horizonUpperUsd,
       horizonDeltaUsd: c.horizonDeltaUsd,
+      shortDeltaUsd: c.shortDeltaUsd,
       autoUse: autoUse(c.autoUse),
     };
   };
@@ -144,6 +154,7 @@ const capture = (
         upgradeVotes: policy.upgradeVotes,
         downgradeVotes: policy.downgradeVotes,
         downgradeMass: policy.downgradeMass,
+        returnRule: policy.returnRule,
         ...(policy.strongAdviceConfidence !== undefined
           ? { strongAdviceConfidence: policy.strongAdviceConfidence }
           : {}),
@@ -155,6 +166,7 @@ const capture = (
         topChoiceConfidence: advice.topChoiceConfidence,
         routeProbability: advice.routeProbability,
         semanticProgress: advice.semanticProgress,
+        shortWork: advice.shortWork,
       },
       votes: votes && {
         sequence: 0,

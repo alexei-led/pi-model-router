@@ -87,13 +87,14 @@ export interface RouterRequestIdentity {
   branch: string[];
 }
 
-export type RequestScope = 'policy' | 'completion';
+export type RequestScope = 'policy' | 'attempt' | 'completion';
 
 export interface PreparedRouterRequest {
   onControlFailure?: ControlClaim['onControlFailure'] | undefined;
   quotaHeld: boolean;
   admitAttempt: (pair: RoutePair, model: Model<Api>) => boolean;
   current: () => boolean;
+  canDispatchAttempt: () => boolean;
   canRecordCompletion: () => boolean;
   complete: (model: Model<Api>, message: AssistantMessage) => void;
   discard: () => void;
@@ -137,6 +138,7 @@ interface RequestRouteInput {
   accumulatedCost: number;
   lastDecision: RoutingDecision | undefined;
   signal?: AbortSignal | undefined;
+  generationSignal?: AbortSignal | undefined;
   cache: ProviderTurnCache;
   goalScope?: GoalScope | undefined;
   onReview?: ((decision: RoutingDecision) => void) | undefined;
@@ -1291,7 +1293,11 @@ const dispatchPolicy = (
   const isCurrent = (scope: RequestScope) => {
     try {
       return (
-        !input.signal?.aborted &&
+        !(
+          scope === 'policy'
+            ? input.signal
+            : (input.generationSignal ?? input.signal)
+        )?.aborted &&
         input.isNativeRequestCurrent?.(scope) !== false &&
         input.getCurrentConfig() === input.config &&
         input.config.profiles[input.profileName] === input.profile &&
@@ -1307,6 +1313,7 @@ const dispatchPolicy = (
   return {
     ...bound,
     current,
+    canDispatchAttempt: () => isCurrent('attempt'),
     canRecordCompletion: () => isCurrent('completion'),
     admitAttempt: (pair: RoutePair, model: Model<Api>) =>
       economics.admit(pair, mode, recovery, model, bound.decision.activity),

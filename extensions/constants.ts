@@ -11,6 +11,7 @@ export const ROUTER_COMMANDS = [
     desc: 'Classifier status and session selection',
   },
   { name: 'usage', args: '', desc: 'Retained usage and catalog costs' },
+  { name: 'report', args: '', desc: 'Shareable retained-branch aggregates' },
   { name: 'settings', args: '', desc: 'Session controls' },
   {
     name: 'profile',

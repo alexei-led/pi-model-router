@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { model, required } from '../test/fixtures';
 import { runtimeCosts } from '../test/runtime-catalog';
-import { type PriceCandidate, priceHorizon, priceSwitch } from './horizon';
+import {
+  type PriceCandidate,
+  priceHorizon,
+  priceShortSwitchDelta,
+  priceSwitch,
+} from './horizon';
 
 const sol: PriceCandidate = {
   model: model('gpt-6.2-sol', { cost: required(runtimeCosts['gpt-6.2-sol']) }),
@@ -285,6 +290,31 @@ describe('priceSwitch', () => {
       priceSwitch({ ...sol, outputScale: 0 }, move, workload)?.move
         .outputTokens,
     ).toBe(2_000);
+  });
+
+  it('prices a single request plus the supported return loss, never the longer warm horizon', () => {
+    const current = {
+      ...sol,
+      reuse: { readTokens: 100_000, returnLossTokens: 50_000 },
+    };
+    expect(priceShortSwitchDelta(current, terra, workload)).toBeCloseTo(
+      0.225,
+      10,
+    );
+    expect(priceShortSwitchDelta(sol, terra, workload)).toBeUndefined();
+    expect(priceShortSwitchDelta(current, current, workload)).toBe(0);
+    const knownZero = {
+      ...current,
+      reuse: { ...current.reuse, returnLossTokens: 0 },
+    };
+    expect(priceShortSwitchDelta(knownZero, terra, workload)).toBeCloseTo(
+      0.105,
+      10,
+    );
+    const disabled = { ...sol, retention: 'none' as const };
+    expect(priceShortSwitchDelta(disabled, terra, workload)).toBe(
+      required(priceSwitch(disabled, terra, workload)).firstDeltaUsd,
+    );
   });
 
   it('only applies a supported incremental incumbent return loss once, independently of target writes', () => {

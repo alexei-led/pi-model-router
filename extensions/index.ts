@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import type { UserMessage } from '@earendil-works/pi-ai';
 import type {
@@ -48,6 +49,7 @@ const routerExtension = (pi: ExtensionAPI) => {
   let ownerSessionId: string | undefined;
   let requestEpoch = 0;
   let ownerController = new AbortController();
+  let reloadController = new AbortController();
   let currentConfig: RouterConfig = { profiles: {} };
   let currentModelRegistry: ExtensionContext['modelRegistry'] | undefined;
   let currentCwd = process.cwd();
@@ -65,6 +67,7 @@ const routerExtension = (pi: ExtensionAPI) => {
   let engineRevision = 0;
   const effortQueue = createEffortQueue();
   let resetProviderLearning: (() => void) | undefined;
+  let onConfigReload: ProviderTurnCache['resetAfterReload'] | undefined;
   let onCompaction: ProviderTurnCache['onCompaction'] | undefined;
   let getActiveHolds: ProviderHolds['activeHolds'] | undefined;
   const replay = createRuntimeReplay();
@@ -98,6 +101,9 @@ const routerExtension = (pi: ExtensionAPI) => {
     },
     get ownerSignal() {
       return ownerController.signal;
+    },
+    get reloadSignal() {
+      return reloadController.signal;
     },
     get disposeProvider() {
       return disposeProvider;
@@ -149,6 +155,11 @@ const routerExtension = (pi: ExtensionAPI) => {
     },
     thinkingByProfile,
     pinnedTierByProfile,
+    set onConfigReload(value:
+      | ProviderTurnCache['resetAfterReload']
+      | undefined) {
+      onConfigReload = value;
+    },
     set onCompaction(value: ProviderTurnCache['onCompaction'] | undefined) {
       onCompaction = value;
     },
@@ -290,7 +301,11 @@ const routerExtension = (pi: ExtensionAPI) => {
   };
 
   const persistState = () => {
-    if (lastExtensionContext && !ownsContext(lastExtensionContext)) return;
+    if (
+      ownerController.signal.aborted ||
+      (lastExtensionContext && !ownsContext(lastExtensionContext))
+    )
+      return false;
     const state = buildPersistedState({
       routerEnabled,
       selectedProfile,
@@ -312,7 +327,7 @@ const routerExtension = (pi: ExtensionAPI) => {
         : undefined,
     });
     if (snapshot === lastPersistedSnapshot) {
-      return;
+      return true;
     }
     try {
       pi.appendEntry('router-state', {
@@ -323,9 +338,10 @@ const routerExtension = (pi: ExtensionAPI) => {
       // Defensive fallback: the session_shutdown event may fire after this
       // code runs (due to event loop ordering), so isActive can still be
       // true even though the runtime is already stale.
-      return;
+      return false;
     }
     lastPersistedSnapshot = snapshot;
+    return true;
   };
 
   const actions = {
@@ -380,10 +396,15 @@ const routerExtension = (pi: ExtensionAPI) => {
       return replay.export(ctx.sessionManager, resolve(ctx.cwd, path));
     },
     clearDebugHistory: (ctx: ExtensionContext) => {
-      replay.reset();
+      const previous = debugHistory;
       debugHistory = [];
-      persistState();
+      if (!persistState()) {
+        debugHistory = previous;
+        return false;
+      }
+      replay.reset();
       actions.updateStatus(ctx);
+      return true;
     },
     syncPiThinkingLevel: setThinkingLevelInternally,
     updateStatus: (ctx: ExtensionContext) => {
@@ -395,24 +416,41 @@ const routerExtension = (pi: ExtensionAPI) => {
     },
     reloadConfig: (
       ctx?: ExtensionContext,
-      options?: { preserveDebug?: boolean; deferStatus?: boolean },
+      options?: { manual?: boolean; deferStatus?: boolean },
     ) => {
-      ownerController.abort();
-      ownerController = new AbortController();
-      requestEpoch += 1;
-      isInternalModelSwitch = false;
-      pendingThinkingChanges.length = 0;
-      effortQueue.clear();
-      resetObservations();
-      routerUI.reset();
+      reloadController.abort();
+      reloadController = new AbortController();
       const loaded = loadRouterConfig(currentCwd);
-      currentConfig = loaded.config;
       lastConfigWarnings = loaded.warnings;
-      if (!options?.preserveDebug) {
-        debugEnabled = currentConfig.debug ?? false;
+      const unchanged =
+        options?.manual &&
+        (loaded.failed || isDeepStrictEqual(loaded.config, currentConfig));
+      // No new config means no change to physical ownership or committed intent.
+      // Pending route work is fenced by reloadController even on read failure.
+      if (!unchanged) {
+        ownerController.abort();
+        ownerController = new AbortController();
+        requestEpoch += 1;
+        isInternalModelSwitch = false;
+        pendingThinkingChanges.length = 0;
+        effortQueue.clear();
+        resetObservations();
+        routerUI.reset();
+        currentConfig = loaded.config;
+        if (!options?.manual) debugEnabled = currentConfig.debug ?? false;
+        selectedProfile = resolveProfileName(currentConfig, selectedProfile);
+        actions.registerRouterProvider();
+      } else {
+        onConfigReload?.(!loaded.failed);
+        if (!loaded.failed) {
+          effortQueue.clear();
+          resetObservations();
+          routerUI.reset();
+          // Config equality does not imply identical live registry metadata.
+          // Registration is replaced only if the advertised models changed.
+          actions.registerRouterProvider();
+        }
       }
-      selectedProfile = resolveProfileName(currentConfig, selectedProfile);
-      actions.registerRouterProvider();
       if (ctx) {
         if (!options?.deferStatus) actions.updateStatus(ctx);
         if (lastConfigWarnings.length > 0) {
@@ -422,6 +460,7 @@ const routerExtension = (pi: ExtensionAPI) => {
           );
         }
       }
+      return !loaded.failed;
     },
     ensureValidActiveRouterProfile: async (ctx: ExtensionContext) => {
       if (ctx.model?.provider !== 'router') {

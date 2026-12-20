@@ -185,6 +185,7 @@ export interface ProviderTurnCache {
   /** Runtime-only repeated-failure hold; never persisted. */
   escalation: () => EscalationState;
   setEscalation: (state: EscalationState) => void;
+  resetAfterReload: (loaded: boolean) => void;
   dispose: () => void;
   readonly classifierCircuit: ReturnType<typeof createClassifierCircuit>;
   startClassifier: (
@@ -315,6 +316,25 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
     }
   };
 
+  // Same-config reload ends routing state, not a native continuation that
+  // already yielded a tool call (or is still generating it).
+  const resetAfterReload = (loaded: boolean) => {
+    for (const flight of pendingClassifierFlights.values())
+      flight.controller.abort();
+    for (const review of reviews.values()) review.controller.abort();
+    pendingClassifierFlights.clear();
+    reviews.clear();
+    advisedTurns.clear();
+    goal = undefined;
+    goalEpoch += 1;
+    if (loaded) {
+      learning.reset();
+      classifierCircuit.reset();
+      classifierOwner = undefined;
+      overflow = undefined;
+      escalation = {};
+    }
+  };
   return {
     learning,
     classifierCircuit,
@@ -628,24 +648,13 @@ export const createProviderTurnCache = (): ProviderTurnCache => {
         },
       );
     },
+    resetAfterReload,
     dispose: () => {
-      learning.reset();
-      classifierCircuit.reset();
-      classifierOwner = undefined;
-      for (const flight of pendingClassifierFlights.values())
-        flight.controller.abort();
-      for (const review of reviews.values()) review.controller.abort();
-      pendingClassifierFlights.clear();
-      reviews.clear();
+      resetAfterReload(true);
       continuations.clear();
-      advisedTurns.clear();
       turnRequests.clear();
       controlUsers.clear();
-      overflow = undefined;
-      escalation = {};
-      goal = undefined;
       generationEpoch = ++streamEpoch;
-      goalEpoch += 1;
     },
     escalation: () => escalation,
     setEscalation: (state) => {

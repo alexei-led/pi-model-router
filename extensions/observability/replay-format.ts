@@ -3,6 +3,7 @@ import {
   isRouterActivity,
   isRouterMode,
   isRouterTier,
+  isThinkingLevel,
 } from '../domain';
 import type { EngineCandidate } from '../engine/candidates';
 import type { Ballot } from '../engine/movement';
@@ -42,10 +43,12 @@ export interface Alternative {
   coldCreditCapUsd?: number;
 }
 
+type CapturePolicy = MovementPolicy & Pick<RouterSwitchPolicy, 'returnRule'>;
+
 export interface Capture {
   input: Omit<EngineInput, 'scope' | 'votes' | 'policy'> & {
     votes?: Omit<EngineVotes, 'scope'> | undefined;
-    policy?: MovementPolicy | undefined;
+    policy?: CapturePolicy | undefined;
   };
   selectedId: string;
   tableCostHeld?: boolean | undefined;
@@ -90,13 +93,18 @@ const fields = <T>(checks: Record<keyof T, Check>) => {
 };
 
 const probability = optional(range(0, 1));
-const policy = fields<MovementPolicy>({
+const movementChecks = {
   stability: optional(flag),
   upgradeVotes: optional(integer(1, 100)),
   downgradeVotes: optional(integer(1, 100)),
   downgradeMass: probability,
   strongAdviceConfidence: probability,
   minDwellRequests: optional(integer(0, 1000)),
+};
+const policy = fields<MovementPolicy>(movementChecks);
+const capturePolicy = fields<CapturePolicy>({
+  ...movementChecks,
+  returnRule: optional(oneOf('off', 'shadow', 'apply')),
 });
 const engine = oneOf('table', 'shadow', 'auto');
 const cap = optional(range(0, 1_000_000));
@@ -112,6 +120,8 @@ const price = optional(range(0, Number.MAX_SAFE_INTEGER));
 const isCandidate = fields<EngineCandidate>({
   id: (value) => typeof value === 'string',
   primaryId: (value) => typeof value === 'string',
+  modelId: optional((value) => typeof value === 'string'),
+  effort: optional(isThinkingLevel),
   tier: isRouterTier,
   cell: optional(isRouterActivity),
   activityEligible: optional(flag),
@@ -128,6 +138,9 @@ const isCandidate = fields<EngineCandidate>({
   coldFirstUsd: price,
   horizonUpperUsd: price,
   horizonDeltaUsd: optional(
+    range(-Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
+  ),
+  shortDeltaUsd: optional(
     range(-Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
   ),
   score: optional(range(0, 3)),
@@ -156,7 +169,7 @@ const input = fields<Capture['input']>({
   incumbentId: optional(id),
   dwellRequests: integer(0, Number.MAX_SAFE_INTEGER),
   coldCreditCapUsd: cap,
-  policy: optional(policy),
+  policy: optional(capturePolicy),
   bypass: optional(
     oneOf(
       'pin',
@@ -184,6 +197,7 @@ const input = fields<Capture['input']>({
       topChoiceConfidence: probability,
       routeProbability: probability,
       semanticProgress: optional(flag),
+      shortWork: optional(flag),
     }),
   ),
 });
@@ -200,6 +214,7 @@ export const isCapture = (value: unknown): value is Capture => {
   const { incumbentId, tableId, continuing, votes } = value.input;
   const routes = engineRoutes(value.input);
   const primaries = new Set<string>();
+  const models = new Set<string>();
   for (const [index, candidate] of routes.entries()) {
     if (candidate.id !== `c${index}`) return false;
     if (
@@ -208,6 +223,14 @@ export const isCapture = (value: unknown): value is Capture => {
     )
       return false;
     primaries.add(candidate.primaryId);
+    if (candidate.modelId !== undefined) {
+      if (
+        !models.has(candidate.modelId) &&
+        candidate.modelId !== `m${models.size}`
+      )
+        return false;
+      models.add(candidate.modelId);
+    }
   }
   const known = (key: string) => routes.some(({ id }) => id === key);
   if (!known(tableId) || !known(value.selectedId)) return false;

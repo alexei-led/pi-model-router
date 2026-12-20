@@ -463,6 +463,113 @@ describe('router provider', () => {
     expect(s.register).toHaveBeenCalledTimes(2);
   });
 
+  it('projects capacities and allowed reasoning from eligible alias fallbacks and activities only', () => {
+    const s = setup();
+    const fallback = required(s.models.find(({ id }) => id === 'fallback'));
+    fallback.thinkingLevelMap = { xhigh: 'xhigh', max: 'max' };
+    s.models.push(
+      model('activity', {
+        contextWindow: 6000,
+        maxTokens: 1500,
+        reasoning: false,
+      }),
+      model('unbounded', {
+        contextWindow: Number.POSITIVE_INFINITY,
+        maxTokens: 0,
+        reasoning: false,
+      }),
+    );
+    const find = s.registry.find;
+    s.registry.find = (provider, id) => {
+      if (id === 'missing') throw new Error('Unavailable');
+      if (id === 'unmatched')
+        return model('unmatched', {
+          provider: 'wrong-provider',
+          contextWindow: 1_000_000,
+        });
+      return find(provider, id);
+    };
+    s.state.currentConfig = normalizeConfig({
+      models: {
+        compact: {
+          model: 'test/fallback',
+          contextWindow: 8192,
+          maxTokens: 4096,
+          thinkingLevels: ['low'],
+        },
+      },
+      profiles: {
+        balanced: {
+          activityPreset: 'off',
+          micro: { model: 'test/unbounded' },
+          low: { model: 'test/unmatched' },
+          medium: { model: 'test/missing', fallbacks: ['compact'] },
+          activities: {
+            review: { medium: { model: 'test/activity', fallbacks: [] } },
+          },
+        },
+      },
+    }).config;
+    const advertise = () => {
+      registerRouterProvider(s.api, s.state, s.actions);
+      return required(s.register.mock.calls.at(-1)?.[1].models?.[0]);
+    };
+    expect(advertise()).toMatchObject({
+      contextWindow: 6000,
+      maxTokens: 1500,
+      reasoning: true,
+    });
+    expect(advertise()).not.toHaveProperty('thinkingLevelMap');
+    expect(s.register).toHaveBeenCalledOnce();
+    s.state.currentConfig.activityRouting = 'off';
+    expect(advertise()).toMatchObject({
+      contextWindow: 2048,
+      maxTokens: 1024,
+      reasoning: true,
+    });
+    expect(s.register).toHaveBeenCalledTimes(2);
+    fallback.contextWindow = 0;
+    fallback.maxTokens = 0;
+    expect(advertise()).toMatchObject({
+      contextWindow: 8192,
+      maxTokens: 4096,
+      reasoning: true,
+    });
+  });
+
+  it('keeps unresolved profiles selectable without granting them an eligible attempt', async () => {
+    const s = setup();
+    s.state.currentConfig = normalizeConfig({
+      profiles: {
+        balanced: {
+          medium: {
+            model: 'test/missing',
+            contextWindow: 9000,
+            maxTokens: 2048,
+          },
+        },
+      },
+    }).config;
+    registerRouterProvider(
+      s.api,
+      { ...s.state, currentModelRegistry: undefined },
+      s.actions,
+    );
+    expect(s.register.mock.calls.at(-1)?.[1].models?.[0]).toMatchObject({
+      contextWindow: 9000,
+      maxTokens: 2048,
+      reasoning: false,
+    });
+    const { result } = await consume(s.stream());
+    expect(result.stopReason).toBe('error');
+    expect(s.delegate).not.toHaveBeenCalled();
+    expect(s.register.mock.calls.at(-1)?.[1].models?.[0]).toMatchObject({
+      contextWindow: 9000,
+      maxTokens: 2048,
+      reasoning: false,
+    });
+  });
+
   it.each(['error', 'throw', 'missing'] as const)(
     'falls back after a pre-output %s and records the actual model',
     async (kind) => {

@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.27.0] - 2026-12-20
+
+### Summary
+
+Auto can fit a lighter effort and consider the cost of returning after a short step. Table remains the default.
+
+### Changes
+
+- Auto prefers an adequate effort on the same physical model for ordinary upgrades when an eligible cell exists. Strong advice can skip the step. Shadow compares Table with this Auto without another model call.
+- For accepted verify/report phases, Auto can use a one-request-away-and-back catalog scenario when evaluating optional moves. The estimate is not a prediction of task length, cache hits or savings.
+- Run `/router report` for a shareable retained-branch summary without model names, prompts or provider errors. Candidates shows rating provenance and recent comparable generation timings. History collection is opt-in; costs are estimates, not a bill.
+- A failed configuration reload now keeps the last valid configuration and queued effort while cancelling pending advice. A valid continuation can retain its in-use effort across an unchanged reload.
+- Pin and thinking commands no longer confirm success if the session state cannot be saved. Holds, eligible fallbacks and cancellation safeguards remain in effect.
+- Advertise live fallback capabilities to Pi when a primary is unavailable, so Pi can compact against the available context window. Router still protects smaller physical windows when auto-compaction is off.
+
+### Upgrade
+
+Update the extension and restart Pi or run `/reload`. No configuration migration is required. Existing Auto selections use the new policy immediately; select `/router engine table` to use the deterministic table. Existing version 1 replay files remain readable; new captures require the 0.27 replay reader. See [Auto ranking](docs/user-guide.md#how-auto-ranks-routes) and [switch estimates](docs/user-guide.md#compare-a-switch-with-staying).
+
+[Full changelog](https://github.com/alexei-led/pi-model-router/compare/v0.26.0...v0.27.0)
+
 ## [0.26.0] - 2026-12-16
 
 ### Summary

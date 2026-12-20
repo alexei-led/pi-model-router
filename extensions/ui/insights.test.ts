@@ -157,7 +157,7 @@ describe('runtime insights', () => {
     expect(activity).toContain('configured test/base');
     expect(activity).toContain('test/alt · effort high');
     expect(activity).toContain(
-      '0/3 · declaration · code · billing plan · cache explicit · effort sharing shared · Auto recovery-only · own history required',
+      '0/3 · declaration · code · user-declared · billing plan · cache explicit · effort sharing shared · Auto recovery-only · own history required',
     );
     expect(activity).not.toContain('PRIVATE');
     expect(
@@ -445,4 +445,92 @@ it('labels a fallback stay with its actual cell and cost without presenting it a
   expect(row).toContain('fallback · stay only');
   expect(row).not.toContain('outside Auto activity');
   expect(row).not.toContain('PRIVATE');
+});
+
+it('shows bounded same-profile, activity, physical model and effort generation timing only', () => {
+  const engine = engineSnapshot();
+  Object.assign(required(engine.input.candidates[0]), {
+    modelId: 'physical-a',
+  });
+  const sample = decision('a', 'b');
+  sample.activity = 'code';
+  sample.generation = {
+    ...required(sample.generation),
+    delegatedThinking: 'high',
+    generationDurationMs: 1200,
+  };
+  const history = [
+    sample,
+    { ...sample, profile: 'other' },
+    { ...sample, isGenerationFailed: true },
+    { ...sample, targetModelId: 'wrong' },
+    {
+      ...sample,
+      generation: {
+        ...required(sample.generation),
+        delegatedThinking: 'low' as const,
+      },
+    },
+    {
+      ...sample,
+      generation: {
+        ...required(sample.generation),
+        generationDurationMs: 3200,
+      },
+    },
+  ];
+  const state = { ...stateFor(history), lastDecision: { ...sample, engine } };
+  const lines = diagnosticLines('candidates', runtimeView(state), history);
+  const a = required(lines.find((line) => line.includes('test/a · high')));
+  expect(a).toContain('n=2; latest retained profile/activity, workloads vary');
+  expect(a).toContain('generation median 2.2 s');
+  expect(
+    required(lines.find((line) => line.includes('test/b · low'))),
+  ).toContain('generation timing unknown (n=0; physical identity unavailable)');
+});
+
+it('withholds physical samples for an opaque current candidate and caps recent samples', () => {
+  const engine = engineSnapshot();
+  const sample = decision('a', 'b');
+  sample.activity = 'code';
+  sample.generation = {
+    ...required(sample.generation),
+    delegatedThinking: 'high',
+    generationDurationMs: 9000,
+  };
+  const history = [
+    sample,
+    ...Array.from({ length: 20 }, () => ({
+      ...sample,
+      generation: {
+        ...required(sample.generation),
+        generationDurationMs: 1000,
+      },
+    })),
+  ];
+  const view = runtimeView({
+    ...stateFor(history),
+    lastDecision: { ...sample, engine },
+  });
+  expect(
+    required(
+      diagnosticLines('candidates', view, history).find((line) =>
+        line.includes('test/a · high'),
+      ),
+    ),
+  ).toContain('physical identity unavailable');
+  Object.assign(required(engine.input.candidates[0]), {
+    modelId: 'physical-a',
+  });
+  const physical = runtimeView({
+    ...stateFor(history),
+    lastDecision: { ...sample, engine },
+  });
+  const line = required(
+    diagnosticLines('candidates', physical, history).find((entry) =>
+      entry.includes('test/a · high'),
+    ),
+  );
+  expect(line).toContain('n=20');
+  expect(line).toContain('generation median 1 s');
 });

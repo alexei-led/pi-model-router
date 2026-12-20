@@ -1,9 +1,18 @@
-import { existsSync, readFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import {
   type Context,
   createAssistantMessageEventStream,
+  isContextOverflow,
+  isRetryableAssistantError,
   normalizeContext,
 } from '@earendil-works/pi-ai';
 import type {
@@ -13,7 +22,7 @@ import type {
   Theme,
 } from '@earendil-works/pi-coding-agent';
 import type { TUI } from '@earendil-works/pi-tui';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as commands from './commands';
 import routerExtension from './index';
 import { routerReplay } from './observability/replay';
@@ -36,6 +45,7 @@ import type { RouterUIInspector } from './ui/inspector';
 const stateMocks = vi.hoisted(() => ({
   advisors: {} as Pick<RawRouterConfig, 'advisor'>,
   removeBalancedProfile: false,
+  useConfigFiles: false,
   loadLastRouterProfile: vi.fn(),
   saveLastRouterProfile: vi.fn(),
 }));
@@ -50,7 +60,8 @@ vi.mock('./config', async (importOriginal) => {
   const configModule = await importOriginal<typeof import('./config')>();
   return {
     ...configModule,
-    loadRouterConfig: () => {
+    loadRouterConfig: (cwd: string) => {
+      if (stateMocks.useConfigFiles) return configModule.loadRouterConfig(cwd);
       return configModule.normalizeConfig({
         ...stateMocks.advisors,
         profiles: {
@@ -108,6 +119,7 @@ describe('index.ts (orchestrator)', () => {
     eventListeners = {};
     stateMocks.advisors = {};
     stateMocks.removeBalancedProfile = false;
+    stateMocks.useConfigFiles = false;
     stateMocks.loadLastRouterProfile.mockReset();
     stateMocks.loadLastRouterProfile.mockReturnValue(undefined);
     stateMocks.saveLastRouterProfile.mockReset();
@@ -435,7 +447,7 @@ describe('index.ts (orchestrator)', () => {
     }
   });
 
-  const replayFixture = async () => {
+  const replayFixture = async (cwd?: string) => {
     const register = vi.spyOn(commands, 'registerCommands');
     routerExtension(mockPi);
     const [, runtime, actions] = required(register.mock.calls[0]);
@@ -443,6 +455,7 @@ describe('index.ts (orchestrator)', () => {
     const state = runtime;
     const { exportReplay } = actions;
     const ctx = buildMockCtx();
+    if (cwd) ctx.cwd = cwd;
     const native = { owner: 'PRIVATE-owner', branch: ['PRIVATE-root'] };
     Object.assign(ctx.sessionManager, { getSessionId: () => native.owner });
     const prompts = new Map<string, string>();
@@ -493,20 +506,20 @@ describe('index.ts (orchestrator)', () => {
       ctx.sessionManager.getBranch = () => [...entries, entry];
       return message;
     };
-    const dispatch = async (
-      messages: Context['messages'],
-      signal?: AbortSignal,
-    ) => {
+    const start = (messages: Context['messages'], signal?: AbortSignal) => {
       const provider = required(mockPi.registerProvider.mock.calls.at(-1)?.[1]);
-      const stream = required(
+      return required(
         provider.streamSimple?.(
           model('balanced', { provider: 'router' }),
           normalizeContext({ messages }),
           { sessionId: 'PRIVATE-transport', ...(signal ? { signal } : {}) },
         ),
       );
-      return await stream.result();
     };
+    const dispatch = async (
+      messages: Context['messages'],
+      signal?: AbortSignal,
+    ) => await start(messages, signal).result();
     const send = async (
       content = 'PRIVATE-prompt',
       signal?: AbortSignal,
@@ -531,6 +544,7 @@ describe('index.ts (orchestrator)', () => {
       send,
       append,
       dispatch,
+      start,
       emit,
       run,
       path,
@@ -620,6 +634,497 @@ describe('index.ts (orchestrator)', () => {
     expect(s.generate).not.toHaveBeenCalled();
     expect(s.state.queuedEffort).toBe('down');
   });
+
+  const reloadFixture = async (advisor = false, fallbacks?: string[]) => {
+    const cwd = tempDirectory();
+    const configPath = join(cwd, 'model-router.json');
+    const projectPath = join(cwd, '.pi', 'model-router.json');
+    mkdirSync(join(cwd, '.pi'));
+    vi.stubEnv('PI_CODING_AGENT_DIR', cwd);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    stateMocks.useConfigFiles = true;
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        ...(advisor
+          ? {
+              advisor: {
+                enabled: true,
+                model: 'typesafe/jev-latest',
+                reviewEveryRequests: 2,
+              },
+            }
+          : {}),
+        profiles: {
+          balanced: {
+            advisor: { models: ['typesafe/jev-latest'] },
+            high: { model: 'openai/gpt-4o' },
+            medium: { model: 'openai/gpt-4o-mini', fallbacks },
+          },
+        },
+      }),
+    );
+    return { ...(await replayFixture(cwd)), configPath, projectPath };
+  };
+
+  it.each(['user parse', 'project read'])(
+    'invalidates pending advice without losing queued effort on a failed %s reload',
+    async (failure) => {
+      const s = await reloadFixture(true);
+      const release = Promise.withResolvers<void>();
+      const classify = vi.fn(s.ctx.modelRegistry.classify);
+      classify.mockImplementationOnce(async (target, context) => {
+        await release.promise;
+        return classifierResponse(target, context, 'high');
+      });
+      s.ctx.modelRegistry.classify = classify;
+      await s.run('effort up');
+      const pending = s.send();
+      await vi.waitFor(() => expect(classify).toHaveBeenCalledOnce(), {
+        interval: 1,
+      });
+      if (failure === 'user parse') writeFileSync(s.configPath, '{ malformed');
+      else mkdirSync(s.projectPath); // A real read error, not a missing optional file.
+      try {
+        await s.run('reload');
+        expect((await pending).stopReason).toBe('aborted');
+      } finally {
+        release.resolve();
+      }
+      expect(s.generate).not.toHaveBeenCalled();
+      expect(s.ctx.ui.notify.mock.calls.at(-1)?.[0]).toContain('not reloaded');
+      expect(s.state.queuedEffort).toBe('up');
+      expect((await s.send('next task')).stopReason).toBe('stop');
+      expect(s.generate.mock.calls.at(-1)?.[2]?.reasoning).toBe('high');
+      expect(s.state.queuedEffort).toBeUndefined();
+    },
+  );
+
+  it('preserves the active config when a project symlink loses its target, but accepts unlink', async () => {
+    const s = await reloadFixture();
+    const target = `${s.projectPath}.target`;
+    writeFileSync(target, '{"mode":"cost"}');
+    symlinkSync(target, s.projectPath);
+    await s.run('reload');
+    expect(s.state.currentConfig.projectMode).toBe('cost');
+    await s.run('effort up');
+    unlinkSync(target);
+    await s.run('reload');
+    expect(s.ctx.ui.notify.mock.calls.at(-1)?.[0]).toContain('not reloaded');
+    expect(s.state.currentConfig.projectMode).toBe('cost');
+    expect(s.state.queuedEffort).toBe('up');
+    unlinkSync(s.projectPath);
+    await s.run('reload');
+    expect(s.ctx.ui.notify.mock.calls.at(-1)?.[0]).toContain('config reloaded');
+    expect(s.state.currentConfig.projectMode).toBeUndefined();
+    expect(s.state.queuedEffort).toBeUndefined();
+  });
+
+  it('recomputes logical capacity and effort on unchanged files and replaces only stale registration metadata', async () => {
+    const s = await reloadFixture();
+    const registration = (): NonNullable<
+      Parameters<ExtensionAPI['registerProvider']>[1]
+    > => required(mockPi.registerProvider.mock.calls.at(-1)?.[1]);
+    const advertised = () =>
+      required(registration().models?.find(({ id }) => id === 'balanced'));
+    const initial = registration();
+    const before = advertised();
+    await s.run('reload');
+    expect(registration()).toBe(initial);
+    const stream = createAssistantMessageEventStream();
+    s.generate.mockReturnValueOnce(stream);
+    const pending = s.send();
+    await vi.waitFor(() => expect(s.generate).toHaveBeenCalledOnce(), {
+      interval: 1,
+    });
+    s.ctx.modelRegistry.find.mockImplementation(
+      (provider: string, id: string) =>
+        model(id, {
+          provider,
+          contextWindow: 500_000,
+          maxTokens: 20_000,
+          reasoning: false,
+        }),
+    );
+    await s.run('reload');
+    const refreshed = registration();
+    expect(advertised()).toMatchObject({
+      contextWindow: 500_000,
+      maxTokens: 20_000,
+      reasoning: false,
+    });
+    expect(before).toMatchObject({ reasoning: true });
+    expect(refreshed).not.toBe(initial);
+    stream.push({ type: 'done', reason: 'stop', message: toolReply('old') });
+    stream.end();
+    expect((await pending).stopReason).toBe('aborted');
+    await s.run('reload');
+    expect(registration()).toBe(refreshed);
+    expect((await s.send('next')).stopReason).toBe('stop');
+  });
+
+  const delayedReloadFailure = async (fallbacks = ['openai/backup']) => {
+    const s = await reloadFixture(false, fallbacks);
+    const backend = createAssistantMessageEventStream();
+    s.generate.mockReturnValueOnce(backend).mockImplementation((target) =>
+      events({
+        type: 'done',
+        reason: 'stop',
+        message: message({ provider: target.provider, model: target.id }),
+      }),
+    );
+    const controller = new AbortController();
+    s.native.branch.push('request');
+    const stream = s.start(
+      [{ role: 'user', content: 'first request', timestamp: 2 }],
+      controller.signal,
+    );
+    const result = stream.result();
+    await vi.waitFor(() => expect(s.generate).toHaveBeenCalledOnce(), {
+      interval: 1,
+    });
+    const finish = async (errorMessage: string) => {
+      backend.push({
+        type: 'error',
+        reason: 'error',
+        error: message({
+          provider: 'openai',
+          model: 'gpt-4o-mini',
+          stopReason: 'error',
+          errorMessage,
+        }),
+      });
+      backend.end();
+      return await result;
+    };
+    return { ...s, backend, controller, finish, stream };
+  };
+
+  const billingError = '402 {"code":"billing_hard_limit_reached"}';
+  const quotaError = '429 {"code":"subscription_sharing_usage_limit_exceeded"}';
+
+  it.each([
+    ['none', billingError, 'billing'],
+    ['failed', billingError, 'billing'],
+    ['failed', quotaError, 'quota'],
+    ['unchanged', billingError, 'billing'],
+    ['unchanged', quotaError, 'quota'],
+  ])(
+    'uses the authorized fallback and records the hold after a %s reload (%s)',
+    async (reload, error, kind) => {
+      const s = await delayedReloadFailure();
+      if (reload === 'failed') writeFileSync(s.projectPath, '{ malformed');
+      if (reload !== 'none') await s.run('reload');
+      const result = await s.finish(error);
+      expect(result.stopReason).toBe('stop');
+      expect(result.model).toBe('backup');
+      expect(s.state.activeHolds).toMatchObject([
+        { kind, scope: 'openai/gpt-4o-mini' },
+      ]);
+      expect(s.generate.mock.calls.map(([target]) => target.id)).toEqual([
+        'gpt-4o-mini',
+        'backup',
+      ]);
+      expect((await s.send('new user request')).model).toBe('backup');
+    },
+  );
+
+  it('reports the delayed billing block as an error when the frozen chain has no fallback', async () => {
+    const s = await delayedReloadFailure([]);
+    await s.run('reload');
+    const result = await s.finish(billingError);
+    expect(result.stopReason).toBe('error');
+    expect(result.errorMessage).toContain('billing blocked');
+    expect(isRetryableAssistantError(result)).toBe(false);
+    expect(s.state.activeHolds).toMatchObject([{ kind: 'billing' }]);
+    expect(s.generate).toHaveBeenCalledOnce();
+    expect((await s.send('new user request')).model).toBe('gpt-4o');
+  });
+
+  it.each(['failed', 'unchanged'])(
+    'records the hold after visible output and a %s reload without replay',
+    async (reload) => {
+      const s = await delayedReloadFailure();
+      const events = s.stream[Symbol.asyncIterator]();
+      s.backend.push({
+        type: 'text_delta',
+        contentIndex: 0,
+        delta: 'answer',
+        partial: message({
+          provider: 'openai',
+          model: 'gpt-4o-mini',
+          stopReason: 'pending',
+        }),
+      });
+      expect(await events.next()).toMatchObject({
+        done: false,
+        value: { type: 'text_delta' },
+      });
+      if (reload === 'failed') writeFileSync(s.projectPath, '{ malformed');
+      await s.run('reload');
+      const result = await s.finish(quotaError);
+      expect(result.stopReason).toBe('error');
+      expect(isRetryableAssistantError(result)).toBe(false);
+      expect(s.state.activeHolds).toMatchObject([{ kind: 'quota' }]);
+      expect(s.generate).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['caller abort', 'owner', 'config', 'branch', 'target'])(
+    'does not install a post-reload hold or retry after %s invalidates the attempt or its live route',
+    async (boundary) => {
+      const s = await delayedReloadFailure();
+      writeFileSync(s.projectPath, '{ malformed');
+      await s.run('reload');
+      if (boundary === 'caller abort') s.controller.abort();
+      if (boundary === 'owner') {
+        s.native.owner = 'new-native-owner';
+        await s.emit('session_start', 'new');
+      }
+      if (boundary === 'config') {
+        writeFileSync(
+          s.projectPath,
+          JSON.stringify({
+            profiles: { balanced: { medium: { thinking: 'low' } } },
+          }),
+        );
+        await s.run('reload');
+      }
+      if (boundary === 'branch') s.native.branch = ['sibling'];
+      const find = s.ctx.modelRegistry.find.getMockImplementation();
+      if (boundary === 'target')
+        s.ctx.modelRegistry.find.mockImplementation(() => undefined);
+      expect((await s.finish(billingError)).stopReason).toBe(
+        boundary === 'target' ? 'error' : 'aborted',
+      );
+      expect(s.state.activeHolds).toEqual([]);
+      expect(s.generate).toHaveBeenCalledOnce();
+      if (find) s.ctx.modelRegistry.find.mockImplementation(find);
+      expect((await s.send('new user request')).model).toBe('gpt-4o-mini');
+    },
+  );
+
+  it.each([
+    ['400 invalid tool name', '400 invalid tool name'],
+    ['fetch failed', 'failed after routing changed'],
+    ['400 prompt is too long', 'failed after routing changed'],
+  ])(
+    'reports a late %s as a failure without restarting the stale route',
+    async (error, visible) => {
+      const s = await delayedReloadFailure([]);
+      await s.run('reload');
+      const result = await s.finish(error);
+      expect(result.stopReason).toBe('error');
+      expect(result.errorMessage).toContain(visible);
+      expect(isRetryableAssistantError(result)).toBe(false);
+      expect(isContextOverflow(result)).toBe(false);
+      expect(s.state.activeHolds).toEqual([]);
+      expect(s.generate).toHaveBeenCalledOnce();
+    },
+  );
+
+  const toolReply = (id: string) =>
+    message({
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+      stopReason: 'toolUse',
+      content: [{ type: 'toolCall', name: 'read', id, arguments: {} }],
+    });
+  const toolResult = (id: string, timestamp: number) => ({
+    role: 'toolResult' as const,
+    toolName: 'read',
+    toolCallId: id,
+    content: [{ type: 'text' as const, text: 'result' }],
+    isError: false,
+    timestamp,
+  });
+
+  it('discards a pending background review without retiring a native continuation after failed reload', async () => {
+    const s = await reloadFixture(true);
+    const release = Promise.withResolvers<void>();
+    const classify = vi.fn(s.ctx.modelRegistry.classify);
+    classify
+      .mockImplementationOnce(async (target, context) =>
+        classifierResponse(target, context, 'medium'),
+      )
+      .mockImplementationOnce(async (target, context) => {
+        await release.promise;
+        return classifierResponse(target, context, 'high');
+      });
+    s.ctx.modelRegistry.classify = classify;
+    const steps = [toolReply('first'), toolReply('second')];
+    for (const reply of steps)
+      s.generate.mockReturnValueOnce(
+        events({ type: 'done', reason: 'toolUse', message: reply }),
+      );
+    const user = s.append('task');
+    const first = await s.dispatch([user]);
+    const next = [user, first, toolResult('first', user.timestamp + 2)];
+    const second = await s.dispatch(next);
+    await vi.waitFor(() => expect(classify).toHaveBeenCalledTimes(2), {
+      interval: 1,
+    });
+    try {
+      writeFileSync(s.projectPath, '{ malformed');
+      await s.run('reload');
+      expect(classify.mock.calls[1]?.[2]?.signal?.aborted).toBe(true);
+    } finally {
+      release.resolve();
+    }
+    expect(
+      (
+        await s.dispatch([
+          ...next,
+          second,
+          toolResult('second', user.timestamp + 4),
+        ])
+      ).stopReason,
+    ).toBe('stop');
+    expect(s.generate.mock.calls.map(([target]) => target.id)).toEqual(
+      Array(3).fill('gpt-4o-mini'),
+    );
+    expect(s.state.lastDecision?.reuse).toBe('continuation');
+  });
+
+  it.each(['failed', 'unchanged', 'changed', 'sibling'])(
+    'preserves stepped effort only on a valid continuation across the %s boundary',
+    async (outcome) => {
+      const s = await reloadFixture();
+      const stream = createAssistantMessageEventStream();
+      s.generate.mockReturnValueOnce(stream);
+      await s.run('effort up');
+      // Register the user's native entry after queuing, just as Pi does.
+      const fresh = s.append('queued task');
+      const pending = s.dispatch([fresh]);
+      await vi.waitFor(() => expect(s.generate).toHaveBeenCalledOnce(), {
+        interval: 1,
+      });
+      expect(s.generate.mock.calls[0]?.[2]?.reasoning).toBe('high');
+      if (outcome === 'failed') writeFileSync(s.projectPath, '{ malformed');
+      if (outcome === 'changed')
+        writeFileSync(
+          s.projectPath,
+          JSON.stringify({
+            profiles: {
+              balanced: {
+                medium: { model: 'openai/gpt-4o-mini', thinking: 'low' },
+              },
+            },
+          }),
+        );
+      await s.run('reload');
+      const assistant = toolReply('call');
+      stream.push({ type: 'done', reason: 'toolUse', message: assistant });
+      stream.end();
+      expect((await pending).stopReason).toBe(
+        outcome === 'changed' ? 'aborted' : 'toolUse',
+      );
+      const duration = s.state.lastDecision?.generation?.generationDurationMs;
+      if (outcome === 'changed') expect(duration).toBeUndefined();
+      else expect(duration).toBeGreaterThanOrEqual(0);
+      if (outcome === 'sibling')
+        s.ctx.sessionManager.getBranch = () => [
+          { type: 'message', id: 'sibling', message: fresh },
+        ];
+      const follow = await s.dispatch([
+        fresh,
+        assistant,
+        toolResult('call', fresh.timestamp + 2),
+      ]);
+      expect(follow.stopReason).toBe('stop');
+      expect(s.generate.mock.calls.at(-1)?.[2]?.reasoning).toBe(
+        outcome === 'changed'
+          ? 'low'
+          : outcome === 'sibling'
+            ? 'medium'
+            : 'high',
+      );
+      expect(s.state.lastDecision?.reuse).toBe(
+        outcome === 'failed' || outcome === 'unchanged'
+          ? 'continuation'
+          : undefined,
+      );
+    },
+  );
+
+  it('keeps the queue when a pin supersedes an initial advice request', async () => {
+    stateMocks.advisors = {
+      advisor: { enabled: true, model: 'typesafe/jev-latest' },
+    };
+    const s = await replayFixture();
+    s.ctx.modelRegistry.classify = async (target, context) => {
+      await s.run('pin micro');
+      return classifierResponse(target, context, 'high');
+    };
+    await s.run('effort up');
+    expect((await s.send()).stopReason).toBe('aborted');
+    expect(s.generate).not.toHaveBeenCalled();
+    expect(s.state.queuedEffort).toBe('up');
+  });
+
+  it('rejects a pin cleared after request capture and leaves the next request unpinned', async () => {
+    const s = await replayFixture();
+    await s.run('pin micro');
+    const pending = s.send();
+    await Promise.resolve(); // Registry lookup resolves; route capture precedes the clear.
+    await s.run('pin auto');
+    expect((await pending).stopReason).toBe('aborted');
+    expect(s.generate).not.toHaveBeenCalled();
+    expect((await s.send()).stopReason).toBe('stop');
+    expect(s.generate.mock.calls[0]?.[0].id).toBe('gpt-4o-mini');
+  });
+
+  it('clears a pin for later requests without rewriting the in-use reply', async () => {
+    const s = await replayFixture();
+    await s.run('pin high');
+    const stream = createAssistantMessageEventStream();
+    s.generate.mockReturnValueOnce(stream);
+    const pending = s.send();
+    await vi.waitFor(() => expect(s.generate).toHaveBeenCalledOnce(), {
+      interval: 1,
+    });
+    await s.run('pin auto');
+    expect(s.ctx.ui.notify.mock.calls.at(-1)?.[0]).toContain(
+      'from the next request',
+    );
+    const reply = message({ provider: 'openai', model: 'gpt-4o' });
+    stream.push({ type: 'done', reason: 'stop', message: reply });
+    stream.end();
+    expect(await pending).toEqual(reply);
+    expect(s.state.lastDecision?.targetLabel).toBe('openai/gpt-4o');
+    expect((await s.send()).stopReason).toBe('stop');
+    expect(s.generate.mock.calls.map(([target]) => target.id)).toEqual([
+      'gpt-4o',
+      'gpt-4o-mini',
+    ]);
+  });
+
+  it.each(['pin high', 'pin auto', 'thinking high', 'thinking auto'])(
+    'does not confirm or apply %s when Pi rejects the session append',
+    async (args) => {
+      const s = await replayFixture();
+      if (args === 'pin auto') await s.run('pin micro');
+      if (args === 'thinking auto') await s.run('thinking low');
+      mockPi.setThinkingLevel.mockClear();
+      mockPi.appendEntry.mockImplementationOnce(() => {
+        throw new Error('PRIVATE-session-path');
+      });
+      await s.run(args);
+      expect(s.ctx.ui.notify.mock.calls.at(-1)).toEqual([
+        'Could not save router controls. No change applied.',
+        'error',
+      ]);
+      expect(s.state.pinnedTierByProfile.balanced).toBe(
+        args === 'pin auto' ? 'micro' : undefined,
+      );
+      expect(s.state.thinkingByProfile.balanced?.medium).toBe(
+        args === 'thinking auto' ? 'low' : undefined,
+      );
+      expect(mockPi.setThinkingLevel).not.toHaveBeenCalled();
+    },
+  );
 
   it('drives the provider from inspector keys without persisting transient controls or reporting private IDs', async () => {
     const s = await replayFixture();
@@ -1345,6 +1850,39 @@ describe('index.ts (orchestrator)', () => {
     } finally {
       status.mockRestore();
     }
+  });
+
+  it('preserves retained history and replay when clearing cannot be saved, then clears at a successful append', async () => {
+    const s = await treeFixture();
+    await s.run('log on');
+    await s.send();
+    const saved = s.snapshot();
+    expect(saved.debugHistory).toHaveLength(1);
+    expect(s.state.replaySize).toBe(1);
+    mockPi.appendEntry.mockImplementationOnce(() => {
+      throw new Error('PRIVATE-session-path');
+    });
+    await s.run('log clear');
+    expect(s.ctx.ui.notify.mock.calls.at(-1)).toEqual([
+      'Could not clear router history. No change applied.',
+      'error',
+    ]);
+    expect(s.state.debugHistory).toHaveLength(1);
+    expect(s.state.replaySize).toBe(1);
+    await s.visit(saved);
+    expect(s.state.debugHistory).toHaveLength(1);
+    await s.send();
+    expect(s.state.replaySize).toBe(1);
+    await s.run('log clear');
+    expect(s.ctx.ui.notify.mock.calls.at(-1)).toEqual([
+      'Router log cleared',
+      'info',
+    ]);
+    expect(s.state.replaySize).toBe(0);
+    const cleared = s.snapshot();
+    expect(cleared.debugHistory).toEqual([]);
+    await s.visit(cleared);
+    expect(s.state.debugHistory).toEqual([]);
   });
 
   it.each(['empty', 'foreign', 'unowned', 'malformed', 'sparse'] as const)(

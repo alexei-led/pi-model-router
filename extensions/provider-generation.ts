@@ -13,7 +13,7 @@ import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { extractTextFromContent, responseModelDiffers } from './context';
 import { isThinkingLevel, parseCanonicalModelRef } from './domain';
 import { observeGeneration, repriceTokens } from './economics';
-import { modelMetadata } from './model-metadata';
+import { knownAttemptCapacity, modelMetadata } from './model-metadata';
 import {
   describeHold,
   observeDelegateFailure,
@@ -30,7 +30,6 @@ type GenerationRegistry = Pick<
 >;
 
 export interface GenerationInput {
-  model: Model<Api>;
   context: Context;
   options?: SimpleStreamOptions;
   stream: AssistantMessageEventStream;
@@ -115,8 +114,7 @@ const truncateContext = (
   limit: number,
   notificationIndices: readonly number[] = [],
 ): Context => {
-  const notifications = new Set(notificationIndices);
-  const messages = [...context.messages];
+  const { messages } = context;
   if (messages.length <= 1) return context;
 
   const systemTokens = context.systemPrompt
@@ -129,9 +127,7 @@ const truncateContext = (
     systemTokens + messageTokens.reduce((sum, tokens) => sum + tokens, 0);
   if (totalTokens <= limit) return context;
 
-  const systemMessages = messages.filter(
-    (message) => message.role === 'system',
-  );
+  const notifications = new Set(notificationIndices);
   let remaining = totalTokens;
   let nextRemovableIndex = 0;
   for (
@@ -147,16 +143,24 @@ const truncateContext = (
       nextRemovableIndex += 1;
     }
   }
-  return {
-    ...context,
-    messages: [
-      ...systemMessages,
-      ...messages
-        .slice(nextRemovableIndex)
-        .filter((message) => message.role !== 'system'),
-    ],
-  };
+  const retained = messages.filter(
+    (message, index) =>
+      message.role === 'system' || index >= nextRemovableIndex,
+  );
+  return retained.length < messages.length
+    ? { ...context, messages: retained }
+    : context;
 };
+
+const capOutput = (
+  options: SimpleStreamOptions,
+  knownLimit: number | undefined,
+) =>
+  options.maxTokens !== undefined &&
+  knownLimit !== undefined &&
+  options.maxTokens > knownLimit
+    ? { ...options, maxTokens: knownLimit }
+    : options;
 
 const estimateCost = (
   state: AttemptState,
@@ -420,6 +424,24 @@ const completeGeneration = (
   else request.discard();
 };
 
+// Observed failure belongs to a still-live exact delegate, not to fresh advice.
+const matchesCurrentTarget = (
+  registry: GenerationRegistry,
+  target: Pick<Model<Api>, 'provider' | 'id' | 'api' | 'baseUrl'>,
+) => {
+  try {
+    const live = registry.find(target.provider, target.id);
+    return (
+      live?.provider === target.provider &&
+      live.id === target.id &&
+      live.api === target.api &&
+      live.baseUrl === target.baseUrl
+    );
+  } catch {
+    return false;
+  }
+};
+
 const runDelegateAttempt = async (
   attempt: DelegateAttemptInput,
 ): Promise<DelegateAttemptOutcome> => {
@@ -440,9 +462,15 @@ const runDelegateAttempt = async (
     input.holds.now,
   );
   const startedAt = input.holds.now();
+  // Keep endpoint identity local to this dispatch; it is not an account key.
+  const { provider, id, api, baseUrl } = targetModel;
+  const dispatched = { provider, id, api, baseUrl };
+  const currentAttempt = () =>
+    matchesCurrentTarget(input.registry, dispatched) &&
+    input.request.canDispatchAttempt();
   const failure = (error: unknown) => {
     const classified = evidence.classify(error);
-    const hold = input.request.current()
+    const hold = currentAttempt()
       ? input.holds.record(input.request.config, modelRef, classified)
       : undefined;
     if (hold) input.onHold(`${hold.scope}: ${describeHold(hold)}`);
@@ -450,6 +478,7 @@ const runDelegateAttempt = async (
   };
   try {
     options.signal?.throwIfAborted();
+    const generationStarted = performance.now();
     const delegatedStream = attempt.input.registry.streamSimple(
       attempt.targetModel,
       attempt.context,
@@ -467,6 +496,21 @@ const runDelegateAttempt = async (
     }
     if (!state.terminalReceived)
       throw new Error('Provider stream ended without a terminal event.');
+    const generationDurationMs = performance.now() - generationStarted;
+    if (
+      targetModel.api !== 'pi-virtual' &&
+      state.generationSucceeded &&
+      !state.generationAborted &&
+      !state.modelMismatch &&
+      attempt.attempts === 1 &&
+      !options.signal?.aborted &&
+      input.request.canRecordCompletion() &&
+      input.request.decision.generation &&
+      Number.isFinite(generationDurationMs) &&
+      generationDurationMs >= 0
+    )
+      input.request.decision.generation.generationDurationMs =
+        generationDurationMs;
     if (!state.generationAborted) {
       if (state.terminalEvent?.type === 'error') {
         const { hold } = failure(errorMessageOf(state.terminalEvent));
@@ -485,7 +529,7 @@ const runDelegateAttempt = async (
       } else if (
         state.generationSucceeded &&
         !state.modelMismatch &&
-        input.request.current()
+        currentAttempt()
       )
         input.holds.success(modelRef, startedAt, input.request.config);
     }
@@ -575,6 +619,9 @@ export const runGenerationAttempts = async (
     const blocked = new Set<string>();
     let success = false;
     let attempts = 0;
+    // Reauthorize the frozen chain, not the advice, after actual dispatch.
+    const canAttempt = () =>
+      attempts ? request.canDispatchAttempt() : request.current();
     let reportedCostUsd: number | undefined = 0;
     let completedTarget: Model<Api> | undefined;
     let terminalEvent:
@@ -596,21 +643,18 @@ export const runGenerationAttempts = async (
       }
 
       try {
-        let effectiveContext = input.context;
         const targetLimit = routeContextWindow(
           request.plan.config,
           modelRef,
           targetModel.contextWindow,
         );
-        if (
-          input.model.contextWindow !== undefined &&
-          targetLimit < input.model.contextWindow
-        )
-          effectiveContext = truncateContext(
-            input.context,
-            targetLimit,
-            input.request.notificationIndices,
-          );
+        // The advertised window may now be exactly the fallback window. Keep
+        // the physical bound even when Pi did not compact the logical context.
+        const effectiveContext = truncateContext(
+          input.context,
+          targetLimit,
+          input.request.notificationIndices,
+        );
 
         const pair = currentPlanPairs(
           request.plan,
@@ -670,7 +714,6 @@ export const runGenerationAttempts = async (
           },
         });
         input.options?.signal?.throwIfAborted();
-        if (!request.current()) return supersededOutcome();
         // Synchronous host observers above may have invalidated the live target.
         const live = input.registry.find(provider, modelId);
         if (
@@ -689,6 +732,7 @@ export const runGenerationAttempts = async (
           throw new Error(
             'Generation attempt rejected by current route policy.',
           );
+        if (!canAttempt()) return supersededOutcome();
         attempts += 1;
         const attempt = await runDelegateAttempt({
           input,
@@ -701,7 +745,15 @@ export const runGenerationAttempts = async (
           routedTargetLabel,
           thinking: pair.thinking,
           context: effectiveContext,
-          options: delegatedOptions,
+          options: capOutput(
+            delegatedOptions,
+            knownAttemptCapacity(
+              request.plan.config,
+              modelRef,
+              'maxTokens',
+              live.maxTokens,
+            ),
+          ),
           attempts,
           reportedCostUsd,
         });
@@ -740,7 +792,7 @@ export const runGenerationAttempts = async (
     }
 
     if (!success) {
-      if (!request.current()) return supersededOutcome();
+      if (!canAttempt()) return supersededOutcome();
       return failureOutcome(
         exhaustedError(blocked, lastError),
         generationAborted,

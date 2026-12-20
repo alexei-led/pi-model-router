@@ -111,6 +111,12 @@ Use a new conversation for this example, and review which providers can see
   billing if the price is known (in `cost`, even if unknown), lower estimated
   horizon cost, the eligible incumbent, then matrix order. Unknown price ranks
   behind known prices within the same preference group.
+- In `balanced` and `cost`, Auto can fit a lower effort on the same physical
+  model when it meets demand without increasing the known estimate or changing
+  billing preference. When the incumbent is insufficient, an ordinary upgrade
+  can prefer a sufficient higher effort on that model. Strong advice can skip
+  the intermediate step; `quality` retains its headroom preference. Auto never
+  invents a model or effort outside the eligible cells.
 - Unrated is **not** zero. Even one rated candidate can win over an unrated
   Table choice. If none are rated, use the permitted Table choice, otherwise a
   permitted continuing incumbent. No permitted selection means an error.
@@ -242,7 +248,14 @@ queue**, including a tier keyword. For example, `lessthink` after a queued
 `up` steps down once, not down then up. A pin, budget, recovery safeguard,
 tier effort override or lack of a supported step can consume it without changing
 effort. It does not carry to a later turn. Changing profiles, leaving the
-router, reloading or changing branches clears the queue.
+router, successfully reloading or changing branches clears the queue. If
+`/router reload` cannot read or parse a config file, it keeps the current
+configuration and queue but invalidates pending advice. If the configuration
+and live Router model registration stay the same, a running request can still
+use its configured fallbacks before output, and a valid tool continuation
+keeps its in-use route and effort. A pre-output overflow or transient error
+after either reload may require a manual retry rather than Pi's automatic
+recovery.
 
 ## Configure fallbacks
 
@@ -272,8 +285,14 @@ Select the profile and use
 The router tries the selected route and then its eligible fallbacks in order
 when generation fails before any text, thinking, or tool-call content. The
 router does not switch after output or cancellation, or on a recognized
-authentication, permission, or invalid-request error. A smaller fallback
-context window can cause older turns to be truncated.
+authentication, permission, or invalid-request error. Pi sees the maximum
+known capacity of structurally eligible live routes and fallbacks for the
+profile; request-specific holds and budgets can further restrict the actual
+selection. If every live route has unknown capacity for a field, Pi receives a
+numeric placeholder rather than a known limit. When estimated content exceeds
+the physical context window, whole older turns can be truncated, including when
+Pi auto-compaction is off. The active user turn and tool chain remain; an
+oversized active turn can still exceed the target window.
 
 Fallbacks are explicit: models in other tiers or providers are not automatic
 fallbacks. Activity cells inherit the generic tier's list unless they specify
@@ -309,7 +328,7 @@ still owns model registration and credentials.
   a billing block without timing before reloading.
 - The provider registration keeps at most 128 holds in memory. They can be
   recorded even after output, without retrying. Expiry does not trigger a call.
-  Reloading the router configuration recreates the registration. `/router cache reset`
+  A successful config reload clears the holds. `/router cache reset`
   does **not** clear these holds or the separate [classifier circuit](classifier-advisor.md#temporary-classifier-outages).
 
 ## Understand the result
@@ -364,7 +383,7 @@ Use `/router routes`, `/router classifier`, `/router usage` or `/router settings
 
 | Tab | What it shows and controls |
 | --- | --- |
-| **Now** | Compare the proposed target, selection after checks, Shadow alternative, and delegated model. **Why this route?** expands details. **Candidates** shows the last matrix, costs and ratings. **Effort up / Effort down / Cancel effort** manage the next user turn. |
+| **Now** | Compare the proposed target, selection after checks, Shadow alternative, and delegated model. **Why this route?** expands details. **Candidates** shows the last matrix, costs, rating sources and recent generation times. **Effort up / Effort down / Cancel effort** manage the next user turn. |
 | **Routes** | Configured grid and preferred text routes, not generation. **Details** lists activity overrides and fallbacks. **Edit cell** opens the activity/tier, model and effort pickers. **Evidence** shows rating coverage and provenance for the last request. |
 | **Classifier** | Selected ID, readiness, context limits, privacy, last operation and retained reliability samples. Edit session model, deadline or review interval, not approval or credentials. |
 | **Usage** | Generation mix, effort changes, declared billing, cost coverage, Shadow comparisons and reversals. **Decisions** and **Cache** open branch diagnostics. **Details** includes advisor and HTTP counts. |
@@ -374,6 +393,12 @@ Engine buttons, one-shot effort and learning reset act immediately without
 **Apply**. They are not draft edits. Choose **Inherit engine** to remove a
 session engine override. Diagnostic command output is abbreviated in the TUI;
 open the corresponding tab action for the scrollable view. Use **Back** to return.
+
+Candidates timing uses up to 20 retained successful, single-attempt responses
+per physical model and delegated effort for the latest retained profile and
+activity. It measures dispatch to completion, not classifier time. Workloads
+can differ; the sample count is shown and timing does not affect routing.
+Without a known retained activity, timing is unknown.
 
 **Selected** is the engine decision, not confirmation from a server. A fallback
 can change the delegated model. If the provider reports a different identity,
@@ -441,6 +466,12 @@ selection. These are observations, not proof of a new HTTP call on every tool st
 Usage separates the profile summary from all-profile branch counts. Missing
 prices remain unknown, not free. [Read Shadow comparisons and reversals](evaluation.md#evaluate-a-routing-policy)
 with their sample sizes.
+
+Run `/router report` for a shareable summary of the retained branch. It shows
+recorded replies, cost coverage, Pi usage estimates and comparable switches
+that the catalog estimates were cheaper. It omits model and profile names,
+prompts and provider errors. In the TUI it adds a transcript entry, not model
+context. The report does not send or copy anything automatically.
 History collection off is distinct from no generation. Run `/router log on` to
 collect future observations; it does not reconstruct older decisions.
 Illustrative profile summary (branch breakdown omitted):
@@ -621,6 +652,7 @@ Use `/router thinking auto` to clear the override.
 | `/router routes`                                  | Open the configured route grid and per-cell editor.                                          |
 | `/router classifier`                              | Open classifier readiness, selection and last-operation diagnostics.                         |
 | `/router usage`                                   | Inspect retained decisions and catalog costs.                                                |
+| `/router report`                                  | Summarize retained branch usage without model names, prompts or errors. |
 | `/router settings`                                | Inspect and edit session controls in TUI.                                                    |
 | `/router status`                                  | Show status. In the TUI it is a transcript entry, not sent to the model.                     |
 | `/router profile <name>`                          | Select a profile and enable the router.                                                      |
@@ -679,7 +711,7 @@ The [complete example](../model-router.example.json) shows aliases, tier/activit
 | `profiles.<name>.notificationTypes`   | User-only exact native custom-message types treated as progress, not new goals. See [notification recognition](classifier-advisor.md#goals-steering-and-notifications).                                                        |
 | `profiles.<name>.engine` | User-only `table` (default), `shadow` or `auto`. [Setup, cold credit cap and exact model metadata](#try-shadow-then-auto). |
 | `switchPolicy.stability` | Optional movement checks. [Defaults, vote, mass and dwell limits](routing-modes.md#when-a-proposed-move-waits). |
-| `switchPolicy.returnRule` | `off`, `shadow` (estimate only, default) or `apply`. [Return scenarios](#read-costs-and-cache-data). |
+| `switchPolicy.returnRule` | `off`, `shadow` or `apply`. When omitted, long-horizon return cost is estimate-only and Auto applies the known short scenario. Explicit `shadow` does not apply the short scenario. [Return scenarios](#read-costs-and-cache-data). |
 | `profiles.<name>.mode`                | Routing mode for the profile: `cost`, `balanced` or `quality`. See [routing modes](#choose-a-routing-mode).                                                                                                                    |
 | `modes.<mode>.policy`                 | Switch-policy values for one mode, which replace the built-in mode values.                                                                                                                                                     |
 | `switchPolicy.strongAdviceConfidence` | Minimum relevant classifier confidence that can override estimated switch cost. Default 0.9. Tier and activity confidence are independent.                                                                                     |
@@ -754,7 +786,14 @@ $0.150–$1.350 and switching costs $0.195. The conservative difference is
   declared lookback can imply lost reads on return. `shadow` shows that
   additional penalty without applying it; `apply` includes it once in switch
   cost; `off` skips it. A request count does not predict elapsed time.
-  This option is independent of the Shadow engine.
+  This option is independent of the Shadow engine. With fresh accepted
+  `verify` or `report` phase evidence, Auto also checks an optional move
+  against a one-request-away-and-back scenario by default. An unknown return
+  estimate cannot establish payback. If the first proposal fails that check,
+  Auto can select another equally qualified eligible route that passes it;
+  normal ranking orders the passing alternatives. Explicit `off` or `shadow`
+  does not apply that short scenario; `apply` does. This is a catalog scenario, not a prediction
+  of task length, cache retention or actual savings.
 
 ### Declare cache assumptions
 
@@ -844,8 +883,11 @@ Otherwise, a resumed branch uses its saved state.
 When Pi starts on the router provider, a new session uses the last profile.
 A restored router snapshot does not restore a server cache.
 New snapshots are bound to the native session ID. A fresh fork does not restore
-foreign-owner controls, costs or decisions. Replacement/reload aborts old routing
-requests and resets route caches; late completions cannot update the new session.
+foreign-owner controls, costs or decisions. Native `/reload`, replacement and
+changed router configuration abort old routing requests and reset route caches.
+A failed or unchanged `/router reload` cancels pending advice while preserving
+a valid in-flight physical reply and continuation. Late completions cannot
+update a replacement owner.
 
 Fresh SDK sessions must create their own router extension factory/runtime.
 Native pi-subagents auto-integration and inherited shared-provider runtimes are
