@@ -13,7 +13,7 @@ const find = (provider: string, id: string) =>
       input:
         id === 'gpt-6-luna' || id === 'claude-haiku-5-5'
           ? 0.1
-          : id === 'claude-opus-5-5'
+          : id === 'claude-opus-5-6' || id === 'gpt-6.3-astra'
             ? 4
             : id === 'gpt-6.1-terra'
               ? 1
@@ -28,8 +28,8 @@ const pairs = {
   anthropic: [
     'claude-haiku-5-5',
     'claude-haiku-5-5',
-    'claude-opus-5-5',
-    'claude-opus-5-5',
+    'claude-opus-5-6',
+    'claude-opus-5-6',
   ],
 } as const;
 

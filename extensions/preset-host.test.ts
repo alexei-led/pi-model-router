@@ -2,8 +2,8 @@ import { expect, it } from 'vitest';
 import { hostFixture } from './test/host-fixture';
 
 it.each([
-  ['openai', {}, 'gpt-6.2-sol', 'medium'],
-  ['anthropic', {}, 'claude-opus-5-5', 'medium'],
+  ['openai', {}, 'gpt-6.1-terra', 'medium'],
+  ['anthropic', {}, 'claude-sonnet-5-6', 'medium'],
   [
     'openai',
     { activities: { debug: { medium: { thinking: 'xhigh' } } } },

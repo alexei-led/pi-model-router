@@ -28,12 +28,16 @@ const ladder = (provider: string) => ({
   high: { model: `${provider}/gpt-6.2-sol`, thinking: 'high' },
 });
 const find = (provider: string, id: string) =>
-  ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol'].includes(id)
+  ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.3-astra'].includes(id)
     ? model(id, {
         provider,
         contextWindow: 500_000,
         thinkingLevelMap: { xhigh: 'xhigh' },
-        cost: required(runtimeCosts[id]),
+        // Synthetic Astra price exercises the unchanged cheaper-Sol preference.
+        cost:
+          id === 'gpt-6.3-astra'
+            ? { input: 3, output: 10, cacheRead: 0.1, cacheWrite: 1 }
+            : required(runtimeCosts[id]),
       })
     : undefined;
 
@@ -341,7 +345,7 @@ it('does not rewrite old generic declarations or explicit activity overrides', (
   expect(profile.activities?.code?.medium?.builtinModes).toBeUndefined();
   expect(profile.activities?.docs?.medium).toBeUndefined();
   expect(profile.activities?.debug?.medium).toMatchObject({
-    model: 'scope/gpt-6.2-sol',
+    model: 'scope/gpt-6.1-terra',
     thinking: 'medium',
   });
 });

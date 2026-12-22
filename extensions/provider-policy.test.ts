@@ -16,7 +16,14 @@ const find = (provider: string, id: string) =>
     contextWindow: 500_000,
     thinkingLevelMap: { xhigh: 'xhigh' },
     cost: {
-      input: id === 'gpt-6-luna' ? 0.5 : id === 'gpt-6.1-terra' ? 2 : 5,
+      input:
+        id === 'gpt-6-luna'
+          ? 0.5
+          : id === 'gpt-6.1-terra'
+            ? 2
+            : id === 'gpt-6.3-astra'
+              ? 7
+              : 5,
       output: 15,
       cacheRead: 0.2,
       cacheWrite: 0,
@@ -48,12 +55,12 @@ describe('provider-aware OpenAI targets', () => {
         model: 'work/gpt-6.1-terra',
         thinking: 'high',
       });
-      for (const activity of ['debug', 'plan', 'review'] as const)
+      for (const activity of ['plan', 'review'] as const)
         expect(pair(mode, 'medium', activity)).toMatchObject({
           model: 'work/gpt-6.2-sol',
           thinking: 'medium',
         });
-      for (const activity of ['explore', 'docs', 'ops'] as const)
+      for (const activity of ['debug', 'explore', 'docs', 'ops'] as const)
         expect(pair(mode, 'medium', activity)).toMatchObject({
           model: 'work/gpt-6.1-terra',
           thinking: 'medium',

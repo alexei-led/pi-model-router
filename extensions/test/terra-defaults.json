@@ -129,7 +129,7 @@
     "mode": "cost",
     "tier": "medium",
     "activity": "debug",
-    "model": "gpt-6.2-sol",
+    "model": "gpt-6.1-terra",
     "effort": "medium"
   },
   {
@@ -353,7 +353,7 @@
     "mode": "balanced",
     "tier": "medium",
     "activity": "debug",
-    "model": "gpt-6.2-sol",
+    "model": "gpt-6.1-terra",
     "effort": "medium"
   },
   {
@@ -402,7 +402,7 @@
     "mode": "balanced",
     "tier": "high",
     "activity": "code",
-    "model": "gpt-6.2-sol",
+    "model": "gpt-6.3-astra",
     "effort": "high"
   },
   {

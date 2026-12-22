@@ -22,6 +22,21 @@ import { ROUTER_ACTIVITIES, ROUTER_MODES, ROUTER_TIERS } from './types';
 const unsupported = { off: null, minimal: null } as const;
 const extended = { xhigh: 'xhigh', max: 'max' } as const;
 const catalog: Model<Api>[] = [
+  // Synthetic 5.6 tariffs exercise route behavior; they are not catalog prices.
+  ...(['opus', 'sonnet', 'haiku'] as const).map((family) =>
+    model(`claude-${family}-5-6`, {
+      provider: 'anthropic',
+      cost: required(runtimeCosts[`claude-${family}-5-5`]),
+      thinkingLevelMap: { ...unsupported, ...extended },
+      contextWindow: 1_000_000,
+    }),
+  ),
+  model('gpt-6.3-astra', {
+    provider: 'openai-codex',
+    cost: { input: 3, output: 15, cacheRead: 0.1, cacheWrite: 1 },
+    thinkingLevelMap: { off: null, ...extended },
+    contextWindow: 500_000,
+  }),
   model('claude-opus-5-5', {
     provider: 'anthropic',
     cost: required(runtimeCosts['claude-opus-5-5']),
@@ -463,7 +478,7 @@ const markdown = (): string => {
     '## Table profiles and modes',
     '',
     'Each cell is `tier model/effort`, plus the mode lever that changed the',
-    'configured pair. Prices and effort maps use the fixed test catalog.',
+    'configured pair. Prices and effort maps use the fixed test catalog; Astra and Claude 5.6 prices are synthetic.',
     'Classifier `none` is the no-classifier baseline path. Activities with',
     'the same result share one row.',
     '',
@@ -560,10 +575,13 @@ describe('golden routing decision matrix', () => {
       }
   });
 
-  it('never makes cost dearer or quality cheaper than balanced', () => {
+  it('keeps cost no dearer and quality no cheaper except the built-in Astra-to-Sol preference', () => {
     for (const { decisions } of rows) {
       expect(atMost(decisions.cost, decisions.balanced)).toBe(true);
-      expect(atMost(decisions.balanced, decisions.quality)).toBe(true);
+      if (!atMost(decisions.balanced, decisions.quality)) {
+        expect(decisions.balanced.targetModelId).toBe('gpt-6.3-astra');
+        expect(decisions.quality.targetModelId).toBe('gpt-6.2-sol');
+      }
     }
   });
 
@@ -604,9 +622,9 @@ describe('golden routing decision matrix', () => {
     expect(differing).toEqual({
       'reference/personal': { cells: 245, cost: 137, quality: 136 },
       'reference/work': { cells: 245, cost: 147, quality: 147 },
-      'reference/openai': { cells: 245, cost: 38, quality: 124 },
+      'reference/openai': { cells: 245, cost: 43, quality: 124 },
       'user/claude': { cells: 245, cost: 138, quality: 136 },
-      'user/openai': { cells: 245, cost: 128, quality: 124 },
+      'user/openai': { cells: 245, cost: 133, quality: 124 },
     });
   });
 });

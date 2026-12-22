@@ -1,7 +1,7 @@
 {
   "models": {
     "included": { "model": "openai-codex/gpt-6.1-terra", "billing": "plan" },
-    "metered": { "model": "anthropic/claude-fable-5-2", "billing": "credits" }
+    "metered": { "model": "anthropic/claude-opus-5-6", "billing": "credits" }
   },
   "profiles": {
     "mixed": {
