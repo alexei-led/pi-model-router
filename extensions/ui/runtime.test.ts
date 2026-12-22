@@ -1327,8 +1327,8 @@ describe('mode-adjusted route previews', () => {
     return f;
   };
   it.each([
-    ['cost', 'scope/gpt-6.2-sol', 'medium'],
-    ['balanced', 'scope/gpt-6.2-sol', 'medium'],
+    ['cost', 'scope/gpt-6.1-terra', 'medium'],
+    ['balanced', 'scope/gpt-6.1-terra', 'medium'],
     ['quality', 'scope/gpt-6.2-sol', 'high'],
   ] as const)(
     'previews %s without changing configured or actual routes',
@@ -1342,7 +1342,7 @@ describe('mode-adjusted route previews', () => {
         ),
       );
       expect(cell.current).toMatchObject({
-        model: 'scope/gpt-6.2-sol',
+        model: 'scope/gpt-6.1-terra',
         thinking: 'medium',
       });
       expect(cell.preferred).toMatchObject({
@@ -1367,8 +1367,8 @@ describe('mode-adjusted route previews', () => {
           (cell) => cell.activity === 'debug' && cell.tier === 'medium',
         ),
     );
-    expect(cell.preferred?.route?.model).toBe('scope/gpt-6.2-sol');
-    expect(cell.pendingPreferred?.route?.model).toBe('scope/gpt-6.2-sol');
+    expect(cell.preferred?.route?.model).toBe('scope/gpt-6.1-terra');
+    expect(cell.pendingPreferred?.route?.model).toBe('scope/gpt-6.1-terra');
   });
   it('shows pin and effort bypasses instead of pretending a mode changed the route', () => {
     const { state, runtime } = configured();

@@ -4,14 +4,14 @@
       "activityPreset": "auto",
       "micro": { "model": "anthropic/claude-haiku-5-5", "thinking": "off" },
       "low": { "model": "anthropic/claude-haiku-5-5", "thinking": "low" },
-      "medium": { "model": "anthropic/claude-sonnet-5-5", "thinking": "medium" },
-      "high": { "model": "anthropic/claude-opus-5-5", "thinking": "high" }
+      "medium": { "model": "anthropic/claude-sonnet-5-6", "thinking": "medium" },
+      "high": { "model": "anthropic/claude-opus-5-6", "thinking": "high" }
     },
-    "fable": {
+    "opus": {
       "activityPreset": "off",
       "low": { "model": "anthropic/claude-haiku-5-5", "thinking": "low" },
-      "medium": { "model": "anthropic/claude-sonnet-5-5", "thinking": "medium" },
-      "high": { "model": "anthropic/claude-fable-5-2", "thinking": "high" }
+      "medium": { "model": "anthropic/claude-sonnet-5-6", "thinking": "medium" },
+      "high": { "model": "anthropic/claude-opus-5-6", "thinking": "high" }
     }
   }
 }

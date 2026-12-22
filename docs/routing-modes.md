@@ -28,11 +28,11 @@ The exact configured provider ID is preserved. Availability under one provider
 does not establish availability under another.
 
 Built-in activities use the same low row. Medium/balanced and medium/cost
-use Terra/high for code, Sol/medium for debug/plan/review, and Terra/medium for
-explore/docs/ops. High/cost uses Sol/high for code/debug/plan/review and
+use Terra/high for code, Sol/medium for plan/review, and Terra/medium for
+debug/explore/docs/ops. High/cost uses Sol/high for code/debug/plan/review and
 Terra/medium for source-grounded explore/docs or bounded ops.
 Medium/quality uses Sol/high for code/debug/plan/review, otherwise Sol/medium.
-High/balanced uses Sol/xhigh for debug/plan/review, otherwise Sol/high.
+High/balanced uses Astra/high for code, Sol/xhigh for debug/plan/review, and Sol/high for explore/docs/ops.
 High/quality is Sol/xhigh. Existing micro activity pairs stay unchanged.
 The [generated mode table](mode-preferences.md) lists every activity cell.
 
@@ -108,8 +108,8 @@ Missing or zero prices do not prove that another model is cheaper.
 For example, with the built-in OpenAI preset, `medium + debug` prefers:
 
 ```text
-cost      → gpt-6.2-sol / medium
-balanced  → gpt-6.2-sol / medium
+cost      → gpt-6.1-terra / medium
+balanced  → gpt-6.1-terra / medium
 quality   → gpt-6.2-sol / high
 ```
 

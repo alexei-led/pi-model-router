@@ -41,7 +41,7 @@
   "maxSessionBudget": 1,
   "models": {
     "strong": {
-      "model": "anthropic/claude-opus-5-5",
+      "model": "anthropic/claude-opus-5-6",
       "contextWindow": 200000,
       "effortCacheSharing": "unknown"
     },
@@ -51,7 +51,7 @@
       "effortCacheSharing": "unknown"
     },
     "worker": {
-      "model": "anthropic/claude-sonnet-5-5",
+      "model": "anthropic/claude-sonnet-5-6",
       "effortCacheSharing": "unknown"
     }
   },
@@ -81,7 +81,7 @@
       "activities": {
         "code": {
           "medium": {
-            "model": "strong",
+            "model": "worker",
             "thinking": "high"
           }
         },

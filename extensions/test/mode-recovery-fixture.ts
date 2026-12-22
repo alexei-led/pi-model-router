@@ -16,9 +16,9 @@ export const recoveryFixtureConfig = {
     auto: {
       mode: 'cost',
       advisor: { models: ['recovery-local/choice'] },
-      high: { model: 'recovery-local/claude-opus-5-5', thinking: 'high' },
-      medium: { model: 'recovery-local/claude-sonnet-5-5', thinking: 'medium' },
-      low: { model: 'recovery-local/claude-sonnet-5-5', thinking: 'low' },
+      high: { model: 'recovery-local/claude-opus-5-6', thinking: 'high' },
+      medium: { model: 'recovery-local/claude-sonnet-5-6', thinking: 'medium' },
+      low: { model: 'recovery-local/claude-sonnet-5-6', thinking: 'low' },
     },
   },
 };
@@ -53,8 +53,8 @@ export default (pi: ExtensionAPI) => {
     baseUrl: 'fixture://local',
     models: [
       ...[
-        'claude-opus-5-5',
-        'claude-sonnet-5-5',
+        'claude-opus-5-6',
+        'claude-sonnet-5-6',
         'claude-haiku-5-5',
         'gpt-6-luna',
         'gpt-6.1-terra',

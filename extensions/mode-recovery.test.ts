@@ -20,15 +20,15 @@ const scenario = async (openai = false, activity: RouterActivity = 'ops') => {
         advisor: { models: ['fixture/choice'] },
         baselineTier: 'high',
         high: {
-          model: openai ? 'scope/gpt-6.2-sol' : 'scope/claude-opus-5-5',
+          model: openai ? 'scope/gpt-6.2-sol' : 'scope/claude-opus-5-6',
           thinking: 'high',
         },
         medium: {
-          model: openai ? 'scope/gpt-6.1-terra' : 'scope/claude-sonnet-5-5',
+          model: openai ? 'scope/gpt-6.1-terra' : 'scope/claude-sonnet-5-6',
           thinking: 'medium',
         },
         low: {
-          model: openai ? 'scope/gpt-6-luna' : 'scope/claude-sonnet-5-5',
+          model: openai ? 'scope/gpt-6-luna' : 'scope/claude-sonnet-5-6',
           thinking: openai ? 'high' : 'low',
         },
       },
@@ -97,7 +97,7 @@ const scenario = async (openai = false, activity: RouterActivity = 'ops') => {
       model(id, {
         provider,
         contextWindow:
-          id === (openai ? 'gpt-6.2-sol' : 'claude-opus-5-5')
+          id === (openai ? 'gpt-6.2-sol' : 'claude-opus-5-6')
             ? opusWindow
             : 128000,
         thinkingLevelMap: { xhigh: 'xhigh', max: 'max' },
@@ -107,7 +107,9 @@ const scenario = async (openai = false, activity: RouterActivity = 'ops') => {
               ? 0.1
               : id === 'gpt-6.1-terra'
                 ? 1
-                : 2
+                : id === 'gpt-6.3-astra'
+                  ? 3
+                  : 2
             : id.includes('haiku')
               ? 0.1
               : id.includes('sonnet')
@@ -287,14 +289,17 @@ describe('cost-mode failure recovery', () => {
     },
   );
 
-  it('does not arm recovery when cost high code already equals balanced high', async () => {
+  it('recovers the balanced Astra high code cell from cost Sol', async () => {
     const f = await scenario(true, 'code');
     expect(f.current().decision).toMatchObject({
       targetModelId: 'gpt-6.2-sol',
       thinking: 'high',
-      modeLever: 'none',
+      modeLever: 'model',
     });
-    expect((await f.next('bash', true)).decision.costRecovery).not.toBe(true);
+    expect((await f.next('bash', true)).decision).toMatchObject({
+      targetModelId: 'gpt-6.3-astra',
+      costRecovery: true,
+    });
   });
 
   it('restores the balanced high cell and keeps native tool continuations on that immutable plan', async () => {
@@ -309,18 +314,18 @@ describe('cost-mode failure recovery', () => {
       tier: 'high',
       activity: 'ops',
       routeCell: 'ops',
-      targetModelId: 'claude-opus-5-5',
+      targetModelId: 'claude-opus-5-6',
       thinking: 'high',
       mode: 'cost',
       reasonCode: 'cost-recovery',
       costRecovery: true,
     });
     expect(recovered.plan.attempts.map((pair) => pair.model)).toEqual([
-      'scope/claude-opus-5-5',
+      'scope/claude-opus-5-6',
     ]);
     const continued = await f.next('read');
     expect(continued.decision).toMatchObject({
-      targetModelId: 'claude-opus-5-5',
+      targetModelId: 'claude-opus-5-6',
       costRecovery: true,
       reuse: 'continuation',
     });

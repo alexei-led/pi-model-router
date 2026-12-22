@@ -63,7 +63,7 @@ it.each([
         model: terra ? 'gpt-6.1-terra' : 'claude-haiku-5-5',
         effort: initialEffort,
       },
-      { model: terra ? 'gpt-6.2-sol' : 'claude-opus-5-5', effort: 'high' },
+      { model: terra ? 'gpt-6.2-sol' : 'claude-opus-5-6', effort: 'high' },
     ]);
   },
 );

@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.27.1] - 2026-12-22
+
+### Summary
+
+Refresh the built-in model choices for OpenAI and Anthropic activity routing.
+
+### Changes
+
+- OpenAI medium debugging uses Terra 6.1 in balanced and cost modes. Balanced high coding uses Astra 6.3 when eligible; generic high and the cost-mode high coding preference remain on Sol.
+- Anthropic presets use Sonnet and Opus 5.6, retain Haiku 5.5, and prefer Sonnet for medium debugging and planning. Older Sonnet and Opus 5.5 profiles remain recognized.
+- The bundled examples use Jev 1.16 and prefer Sonnet 5.6 for medium coding.
+
+### Upgrade
+
+Restart Pi or run `/reload` after updating. Check the provider's catalog before adopting the new example model IDs. Explicit model declarations in existing profiles are not rewritten.
+
+[Full changelog](https://github.com/alexei-led/pi-model-router/compare/v0.27.0...v0.27.1)
+
 ## [0.27.0] - 2026-12-20
 
 ### Summary

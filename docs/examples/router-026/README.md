@@ -6,7 +6,7 @@ These are standalone **user** configurations, not defaults, migrations or projec
 | --- | --- |
 | [auto-balanced.json](auto-balanced.json) | `balanced`: **Auto**, balanced mode. Illustrative **operator ratings**, not measurements, benchmarks or recommendations. Replace the `operator*` aliases' `capability` values with your judgments. The generic tiers use Luna, Terra and Sol 6.1. A low-tier docs cell uses Luna at medium effort. |
 | [codex.json](codex.json) | `codex` with the default activity ladder, or `premium-astra` with an explicit high Astra 6.3 cell. |
-| [anthropic.json](anthropic.json) | `anthropic` with activity defaults, or `fable` with Fable 5.2 at high. |
+| [anthropic.json](anthropic.json) | `anthropic` with activity defaults, or `opus` with Opus 5.6 at high. |
 | [mixed.json](mixed.json) | `mixed`: Shadow with example declarations for plan and credits. Set billing to your own arrangement. The cold credits threshold affects the hypothetical Auto decision, **not** Table execution or the bill. Both providers can see history when you switch. |
 | [deepseek.json](deepseek.json) | `deepseek`: Flash and V4 Pro. The tested catalog's Pro entry is text-only. |
 | [glm.json](glm.json) | `glm`: GLM-5.4 with **GLM-5.3-Flash** at low, not a guessed 5.4 Flash ID. |
@@ -18,7 +18,9 @@ For `balanced`, the advisor is both disabled and unapproved. It runs the eligibl
 
 ## Catalog checks
 
-Public Pi 1.10.0 built-ins resolved all 11 profiles' 92 normalized balanced cells (including activity cells), with the requested efforts, and all seven text classifiers. The repository lockfile at the time of this check (Pi 1.5.2) resolved 76 cells and six classifiers. These references were present in 1.10.0 but absent from 1.5.2:
+Pi 1.11.0 lists Sonnet and Opus 5.6. If a provider does not register those models, the affected cells are ineligible.
+
+Before the current preset refresh, public Pi 1.10.0 built-ins resolved all 11 profiles' 92 normalized balanced cells (including activity cells), with the requested efforts, and all seven text classifiers. The repository lockfile at the time of this check (Pi 1.5.2) resolved 76 cells and six classifiers. These references were present in 1.10.0 but absent from 1.5.2:
 
 - `openai-codex/gpt-6.2-sol`, `openai-codex/gpt-6.3-astra`
 - `zai/glm-5.4`, `minimax/MiniMax-M4`

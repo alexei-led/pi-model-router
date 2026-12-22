@@ -47,8 +47,10 @@ const checked = (raw: RawRouterConfig) => {
   return config;
 };
 
-// Absent from the pinned 1.5.2 catalog; also checked separately with Pi 1.10.0.
+// Absent from the pinned 1.5.2 catalog; Sonnet and Opus 5.6 were listed by Pi 1.11.0.
 const newer = [
+  'anthropic/claude-sonnet-5-6',
+  'anthropic/claude-opus-5-6',
   'openai-codex/gpt-6.2-sol',
   'openai-codex/gpt-6.3-astra',
   'zai/glm-5.4',

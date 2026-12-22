@@ -8,8 +8,8 @@ See [activity routing](activity-routing.md) for setup, tuning, sources and limit
 
 | Activity | micro | low | medium | high |
 | --- | --- | --- | --- | --- |
-| code | gpt-6-luna / low | gpt-6-luna / high | gpt-6.1-terra / high | gpt-6.2-sol / high |
-| debug | gpt-6-luna / medium | gpt-6-luna / high | gpt-6.2-sol / medium | gpt-6.2-sol / xhigh |
+| code | gpt-6-luna / low | gpt-6-luna / high | gpt-6.1-terra / high | gpt-6.3-astra / high |
+| debug | gpt-6-luna / medium | gpt-6-luna / high | gpt-6.1-terra / medium | gpt-6.2-sol / xhigh |
 | explore | gpt-6-luna / low | gpt-6-luna / high | gpt-6.1-terra / medium | gpt-6.2-sol / high |
 | plan | gpt-6-luna / medium | gpt-6-luna / high | gpt-6.2-sol / medium | gpt-6.2-sol / xhigh |
 | review | gpt-6-luna / medium | gpt-6-luna / high | gpt-6.2-sol / medium | gpt-6.2-sol / xhigh |
@@ -20,10 +20,10 @@ See [activity routing](activity-routing.md) for setup, tuning, sources and limit
 
 | Activity | micro | low | medium | high |
 | --- | --- | --- | --- | --- |
-| code | claude-haiku-5-5 / medium | claude-sonnet-5-5 / high | claude-sonnet-5-5 / high | claude-opus-5-5 / high |
-| debug | claude-haiku-5-5 / high | claude-sonnet-5-5 / high | claude-opus-5-5 / medium | claude-opus-5-5 / xhigh |
-| explore | claude-haiku-5-5 / medium | claude-haiku-5-5 / high | claude-sonnet-5-5 / medium | claude-opus-5-5 / medium |
-| plan | claude-haiku-5-5 / high | claude-sonnet-5-5 / high | claude-opus-5-5 / medium | claude-opus-5-5 / xhigh |
-| review | claude-haiku-5-5 / high | claude-sonnet-5-5 / high | claude-opus-5-5 / medium | claude-opus-5-5 / xhigh |
-| ops | claude-haiku-5-5 / medium | claude-haiku-5-5 / high | claude-haiku-5-5 / high | claude-opus-5-5 / high |
-| docs | claude-haiku-5-5 / medium | claude-haiku-5-5 / high | claude-sonnet-5-5 / medium | claude-opus-5-5 / medium |
+| code | claude-haiku-5-5 / medium | claude-sonnet-5-6 / high | claude-sonnet-5-6 / high | claude-opus-5-6 / high |
+| debug | claude-haiku-5-5 / high | claude-sonnet-5-6 / high | claude-sonnet-5-6 / medium | claude-opus-5-6 / xhigh |
+| explore | claude-haiku-5-5 / medium | claude-haiku-5-5 / high | claude-sonnet-5-6 / medium | claude-opus-5-6 / medium |
+| plan | claude-haiku-5-5 / high | claude-sonnet-5-6 / high | claude-sonnet-5-6 / medium | claude-opus-5-6 / xhigh |
+| review | claude-haiku-5-5 / high | claude-sonnet-5-6 / high | claude-opus-5-6 / medium | claude-opus-5-6 / xhigh |
+| ops | claude-haiku-5-5 / medium | claude-haiku-5-5 / high | claude-haiku-5-5 / high | claude-opus-5-6 / high |
+| docs | claude-haiku-5-5 / medium | claude-haiku-5-5 / high | claude-sonnet-5-6 / medium | claude-opus-5-6 / medium |

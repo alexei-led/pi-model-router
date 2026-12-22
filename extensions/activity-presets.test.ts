@@ -35,12 +35,12 @@ const openaiExpected = {
     ['gpt-6-luna', 'low'],
     ['gpt-6-luna', 'high'],
     ['gpt-6.1-terra', 'high'],
-    ['gpt-6.2-sol', 'high'],
+    ['gpt-6.3-astra', 'high'],
   ],
   debug: [
     ['gpt-6-luna', 'medium'],
     ['gpt-6-luna', 'high'],
-    ['gpt-6.2-sol', 'medium'],
+    ['gpt-6.1-terra', 'medium'],
     ['gpt-6.2-sol', 'xhigh'],
   ],
   explore: [
@@ -84,7 +84,7 @@ describe('built-in activity routes', () => {
       expect(profile.high?.thinking).toBe('xhigh');
     },
   );
-  it.each(['gpt-6-sol', 'gpt-6.1-sol'])(
+  it.each(['gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.3-astra'])(
     'upgrades built-in activity targets for %s without rewriting user-owned generic routes',
     (id) => {
       const genericRoute = { model: `work/${id}`, thinking: 'high' };
@@ -92,7 +92,7 @@ describe('built-in activity routes', () => {
       expect(profile.high).toMatchObject(genericRoute);
       expect(profile.high?.builtinModes).toBeUndefined();
       expect(profile.activities?.code?.high).toMatchObject({
-        model: 'work/gpt-6.2-sol',
+        model: 'work/gpt-6.3-astra',
         thinking: 'high',
         activitySource: 'builtin',
       });
@@ -244,9 +244,20 @@ describe('built-in activity routes', () => {
 });
 
 describe('Anthropic activity policy', () => {
+  it.each(['claude-sonnet-5-5', 'claude-opus-5-5'])(
+    'recognizes %s as a migration ID without rewriting its generic route',
+    (id) => {
+      const profile = profileOf({ medium: { model: `work/${id}` } });
+      expect(profile.medium?.model).toBe(`work/${id}`);
+      expect(profile.activities?.debug?.medium?.model).toBe(
+        'work/claude-sonnet-5-6',
+      );
+    },
+  );
+
   const H = 'claude-haiku-5-5';
-  const S = 'claude-sonnet-5-5';
-  const O = 'claude-opus-5-5';
+  const S = 'claude-sonnet-5-6';
+  const O = 'claude-opus-5-6';
   const expected = {
     code: [
       [H, 'medium'],
@@ -257,7 +268,7 @@ describe('Anthropic activity policy', () => {
     debug: [
       [H, 'high'],
       [S, 'high'],
-      [O, 'medium'],
+      [S, 'medium'],
       [O, 'xhigh'],
     ],
     explore: [
@@ -269,7 +280,7 @@ describe('Anthropic activity policy', () => {
     plan: [
       [H, 'high'],
       [S, 'high'],
-      [O, 'medium'],
+      [S, 'medium'],
       [O, 'xhigh'],
     ],
     review: [
@@ -338,9 +349,7 @@ describe('preset migration boundaries', () => {
     expect(route.maxTokens).toBeUndefined();
     expect(route.fallbacks).toEqual(['work/fallback']);
     expect(profile.activities?.code?.medium?.thinkingLevels).toBeUndefined();
-    expect(profile.activities?.debug?.medium?.thinkingLevels).toEqual([
-      'medium',
-    ]);
+    expect(profile.activities?.debug?.medium?.thinkingLevels).toBeUndefined();
   });
   it('cannot redirect a built-in canonical target through a canonical-looking alias key', () => {
     const profile = profileOf(
@@ -389,6 +398,31 @@ describe('preset migration boundaries', () => {
       'personal/authorized-fallback',
     );
   });
+  it.each([
+    ['debug', 'medium', 'gpt-6.1-terra'],
+    ['code', 'high', 'gpt-6.3-astra'],
+  ] as const)(
+    'excludes unavailable %s/%s and retains the generic route',
+    (activity, tier, missing) => {
+      const profile = profileOf(generic());
+      const matrix = buildRouteMatrix(
+        profile,
+        (provider, id) =>
+          id === missing ? undefined : model(id, { provider }),
+        false,
+        0,
+      );
+      expect(
+        matrix.plans.find(
+          (plan) => plan.cell === activity && plan.tier === tier,
+        ),
+      ).toBeUndefined();
+      expect(
+        matrix.plans.find((plan) => !plan.cell && plan.tier === tier)
+          ?.attempts[0].model,
+      ).toBe('work/gpt-6.2-sol');
+    },
+  );
   it('uses the generic medium-or-lower baseline over budget despite high preset cells', () => {
     const profile = profileOf(generic());
     const matrix = buildRouteMatrix(
@@ -437,8 +471,8 @@ it.each(['openai', 'anthropic'] as const)(
   (family) => {
     const ids =
       family === 'openai'
-        ? ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol']
-        : ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
+        ? ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.3-astra']
+        : ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6'];
     const profile = profileOf(
       Object.fromEntries(
         ['micro', 'low', 'medium', 'high'].map((tier) => [

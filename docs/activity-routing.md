@@ -36,8 +36,8 @@ Recognition uses resolved model IDs, never profile names or provider-name patter
 
 | Preset    | Recognized primary model IDs                                                          |
 | --------- | ------------------------------------------------------------------------------------- |
-| OpenAI    | `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, predecessor `gpt-6-sol`                 |
-| Anthropic | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, legacy `claude-haiku-4-5` |
+| OpenAI    | `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra`, predecessors `gpt-6.1-sol` and `gpt-6-sol`                 |
+| Anthropic | `claude-haiku-5-5`, `claude-sonnet-5-6`, `claude-opus-5-6`, legacy Sonnet and Opus 5.5 IDs and `claude-haiku-4-5` |
 
 Every configured generic primary must belong to one family and use the **same exact Pi provider ID**.
 Aliases in `models` are resolved first.
@@ -49,7 +49,7 @@ For example, `openai-codex-work` never becomes `openai-codex-personal`.
 The router does not inspect credentials or attest which account a backend uses.
 
 **Upgrade notice:** recognized existing profiles receive defaults on reload.
-Defaults can introduce models not previously named in the profile, including Terra for old OpenAI profiles and Haiku 5.5 for a legacy Haiku 4.5 profile. OpenAI medium activity cells use Terra/high for code, Sol/medium for debug/plan/review, and Terra/medium for explore/docs/ops; low activity cells use Luna/high. Mode-aware preferences can choose Terra or Sol before raising effort; see [mode ownership and precedence](routing-modes.md#openai-default-preferences).
+Defaults can introduce models not previously named in the profile, including Terra for old OpenAI profiles and Haiku 5.6 for a legacy Haiku 4.5 profile. OpenAI medium activity cells use Terra/high for code, Sol/medium for plan/review, and Terra/medium for debug/explore/docs/ops; low activity cells use Luna/high and high code uses Astra/high. Anthropic medium debug and plan use Sonnet/medium. Mode-aware preferences can choose Terra or Sol before raising effort; see [mode ownership and precedence](routing-modes.md#openai-default-preferences).
 They can increase spending, even if the old profile used only a cheap model.
 Files are not rewritten. Use the opt-out below to retain tier-only behavior.
 

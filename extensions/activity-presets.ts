@@ -18,9 +18,10 @@ export type ActivityPresetFamily = 'openai' | 'anthropic';
 const LUNA = 'gpt-6-luna';
 const SOL = 'gpt-6.2-sol';
 const TERRA = 'gpt-6.1-terra';
+const ASTRA = 'gpt-6.3-astra';
 const HAIKU = 'claude-haiku-5-5';
-const SONNET = 'claude-sonnet-5-5';
-const OPUS = 'claude-opus-5-5';
+const SONNET = 'claude-sonnet-5-6';
+const OPUS = 'claude-opus-5-6';
 
 // Derived starting policies, not measured equivalence. Sources and limits:
 // docs/activity-routing.md. Keep transport and effort support owned by Pi.
@@ -30,12 +31,12 @@ export const ACTIVITY_PRESETS = {
       [LUNA, 'low'],
       [LUNA, 'high'],
       [TERRA, 'high'],
-      [SOL, 'high'],
+      [ASTRA, 'high'],
     ],
     debug: [
       [LUNA, 'medium'],
       [LUNA, 'high'],
-      [SOL, 'medium'],
+      [TERRA, 'medium'],
       [SOL, 'xhigh'],
     ],
     explore: [
@@ -79,7 +80,7 @@ export const ACTIVITY_PRESETS = {
     debug: [
       [HAIKU, 'high'],
       [SONNET, 'high'],
-      [OPUS, 'medium'],
+      [SONNET, 'medium'],
       [OPUS, 'xhigh'],
     ],
     explore: [
@@ -91,7 +92,7 @@ export const ACTIVITY_PRESETS = {
     plan: [
       [HAIKU, 'high'],
       [SONNET, 'high'],
-      [OPUS, 'medium'],
+      [SONNET, 'medium'],
       [OPUS, 'xhigh'],
     ],
     review: [
@@ -135,8 +136,7 @@ export const openaiModePreference = (
   if (tier === 'micro' || mode === 'balanced') return undefined;
   if (mode === 'cost') {
     if (tier === 'low') return [LUNA, 'medium'];
-    const reasoning =
-      activity && ['debug', 'plan', 'review'].includes(activity);
+    const reasoning = activity && ['plan', 'review'].includes(activity);
     if (tier === 'medium')
       return reasoning
         ? [SOL, 'medium']
@@ -167,9 +167,16 @@ export const isOpenAIDefaultLadder = (profile: RouterProfile): boolean =>
   });
 
 const RECOGNIZED_IDS: Record<ActivityPresetFamily, readonly string[]> = {
-  openai: [LUNA, TERRA, SOL, 'gpt-6.1-sol', 'gpt-6-sol'],
-  // Recognize existing 4.5 fast tiers for migration; never assign 4.5 as a 5.5 equivalent.
-  anthropic: [HAIKU, SONNET, OPUS, 'claude-haiku-4-5'],
+  openai: [LUNA, TERRA, SOL, ASTRA, 'gpt-6.1-sol', 'gpt-6-sol'],
+  // Recognize older IDs for migration without rewriting generic routes.
+  anthropic: [
+    HAIKU,
+    SONNET,
+    OPUS,
+    'claude-sonnet-5-5',
+    'claude-opus-5-5',
+    'claude-haiku-4-5',
+  ],
 };
 
 export const activityPresetFor = (
