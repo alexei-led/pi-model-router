@@ -843,9 +843,22 @@ describe('router provider', () => {
     };
     expect((await consume(s.stream(context))).result.stopReason).toBe('error');
     expect(s.delegate).not.toHaveBeenCalled();
-    for (const m of s.models) m.input = ['text'];
-    s.delegate.mockClear();
-    expect((await consume(s.stream(context))).result.stopReason).toBe('error');
+    delete s.state.pinnedTierByProfile.balanced;
+    s.state.currentConfig.profiles.balanced = {
+      medium: { model: 'test/primary', fallbacks: ['test/missing'] },
+      low: { model: 'test/small' },
+      high: { model: 'test/fallback', reasoning: false },
+    };
+    required(s.models[0]).input = ['text'];
+    required(s.models[1]).input = ['image'];
+    required(s.models[1]).thinkingLevelMap = { off: null };
+    const { result } = await consume(s.stream(context));
+    expect(result.stopReason).toBe('error');
+    expect(result.errorMessage).toContain('test/missing: not in the registry');
+    expect(result.errorMessage).toContain('test/primary: no image input');
+    expect(result.errorMessage).toContain(
+      'test/fallback: no usable thinking level',
+    );
     expect(s.delegate).not.toHaveBeenCalled();
   });
 

@@ -39,9 +39,9 @@ repeated tool failure with an edit between.
 | --- | --- | --- | --- | --- | --- | --- |
 | plain | none | - | medium claude-haiku-5-5/low (model from low) | medium claude-sonnet-5-6/medium | medium claude-sonnet-5-6/high (effort) | baseline |
 | plain | high | code | high claude-sonnet-5-6/high (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | classifier |
-| plain | high | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | classifier |
+| plain | high | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | classifier |
 | plain | high | explore | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/medium | high claude-opus-5-6/high (effort) | classifier |
-| plain | high | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | classifier |
+| plain | high | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | classifier |
 | plain | high | ops | high claude-haiku-5-5/high (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | classifier |
 | plain | high | docs | high claude-haiku-5-5/low (model from medium) | high claude-opus-5-6/medium | high claude-opus-5-6/high (effort) | classifier |
 | plain | high | uncertain | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | classifier |
@@ -86,30 +86,30 @@ repeated tool failure with an edit between.
 | budget | invalid | code, debug, explore, plan, review, ops, docs, uncertain | medium claude-haiku-5-5/low (model from low) | medium claude-sonnet-5-6/medium | medium claude-sonnet-5-6/high (effort) | budget |
 | escalation | none | - | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | escalation from medium |
 | escalation | high | code | high claude-sonnet-5-6/high (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | classifier |
-| escalation | high | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | classifier |
+| escalation | high | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | classifier |
 | escalation | high | explore | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/medium | high claude-opus-5-6/high (effort) | classifier |
-| escalation | high | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | classifier |
+| escalation | high | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | classifier |
 | escalation | high | ops | high claude-haiku-5-5/high (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | classifier |
 | escalation | high | docs | high claude-haiku-5-5/low (model from medium) | high claude-opus-5-6/medium | high claude-opus-5-6/high (effort) | classifier |
 | escalation | high | uncertain | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | classifier |
 | escalation | medium | code | high claude-sonnet-5-6/high (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | escalation from medium |
-| escalation | medium | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | escalation from medium |
+| escalation | medium | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | escalation from medium |
 | escalation | medium | explore | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/medium | high claude-opus-5-6/high (effort) | escalation from medium |
-| escalation | medium | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | escalation from medium |
+| escalation | medium | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | escalation from medium |
 | escalation | medium | ops | high claude-haiku-5-5/high (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | escalation from medium |
 | escalation | medium | docs | high claude-haiku-5-5/low (model from medium) | high claude-opus-5-6/medium | high claude-opus-5-6/high (effort) | escalation from medium |
 | escalation | medium | uncertain | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | escalation from medium |
 | escalation | low | code | high claude-sonnet-5-6/high (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | escalation from low |
-| escalation | low | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | escalation from low |
+| escalation | low | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | escalation from low |
 | escalation | low | explore | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/medium | high claude-opus-5-6/high (effort) | escalation from low |
-| escalation | low | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | escalation from low |
+| escalation | low | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | escalation from low |
 | escalation | low | ops | high claude-haiku-5-5/high (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | escalation from low |
 | escalation | low | docs | high claude-haiku-5-5/low (model from medium) | high claude-opus-5-6/medium | high claude-opus-5-6/high (effort) | escalation from low |
 | escalation | low | uncertain | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | escalation from low |
 | escalation | micro | code | high claude-sonnet-5-6/high (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | escalation from micro |
-| escalation | micro | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | escalation from micro |
+| escalation | micro | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | escalation from micro |
 | escalation | micro | explore | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/medium | high claude-opus-5-6/high (effort) | escalation from micro |
-| escalation | micro | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | escalation from micro |
+| escalation | micro | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | escalation from micro |
 | escalation | micro | ops | high claude-haiku-5-5/high (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | escalation from micro |
 | escalation | micro | docs | high claude-haiku-5-5/low (model from medium) | high claude-opus-5-6/medium | high claude-opus-5-6/high (effort) | escalation from micro |
 | escalation | micro | uncertain | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | escalation from micro |
@@ -224,9 +224,9 @@ repeated tool failure with an edit between.
 | --- | --- | --- | --- | --- | --- | --- |
 | plain | none | - | medium claude-sonnet-5-5/low (effort) | medium claude-sonnet-5-5/medium | medium claude-sonnet-5-5/high (effort) | baseline |
 | plain | high | code | high claude-opus-5-6/medium (effort) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | classifier |
-| plain | high | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | classifier |
+| plain | high | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | classifier |
 | plain | high | explore, docs | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/medium | high claude-opus-5-6/high (effort) | classifier |
-| plain | high | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | classifier |
+| plain | high | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | classifier |
 | plain | high | ops | high claude-haiku-5-5/high (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | classifier |
 | plain | high | uncertain | high claude-sonnet-5-5/medium (model from medium) | high claude-opus-5-5/high | high claude-opus-5-5/xhigh (effort) | classifier |
 | plain | medium | code | medium claude-sonnet-5-6/high (model from low) | medium claude-opus-5-5/medium | medium claude-opus-5-5/high (effort) | classifier |
@@ -274,27 +274,27 @@ repeated tool failure with an edit between.
 | budget | invalid | code, debug, explore, plan, review, ops, docs, uncertain | medium claude-sonnet-5-5/low (effort) | medium claude-sonnet-5-5/medium | medium claude-sonnet-5-5/high (effort) | budget |
 | escalation | none | - | high claude-sonnet-5-5/medium (model from medium) | high claude-opus-5-5/high | high claude-opus-5-5/xhigh (effort) | escalation from medium |
 | escalation | high | code | high claude-opus-5-6/medium (effort) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | classifier |
-| escalation | high | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | classifier |
+| escalation | high | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | classifier |
 | escalation | high | explore, docs | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/medium | high claude-opus-5-6/high (effort) | classifier |
-| escalation | high | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | classifier |
+| escalation | high | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | classifier |
 | escalation | high | ops | high claude-haiku-5-5/high (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | classifier |
 | escalation | high | uncertain | high claude-sonnet-5-5/medium (model from medium) | high claude-opus-5-5/high | high claude-opus-5-5/xhigh (effort) | classifier |
 | escalation | medium | code | high claude-opus-5-6/medium (effort) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | escalation from medium |
-| escalation | medium | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | escalation from medium |
+| escalation | medium | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | escalation from medium |
 | escalation | medium | explore, docs | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/medium | high claude-opus-5-6/high (effort) | escalation from medium |
-| escalation | medium | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | escalation from medium |
+| escalation | medium | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | escalation from medium |
 | escalation | medium | ops | high claude-haiku-5-5/high (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | escalation from medium |
 | escalation | medium | uncertain | high claude-sonnet-5-5/medium (model from medium) | high claude-opus-5-5/high | high claude-opus-5-5/xhigh (effort) | escalation from medium |
 | escalation | low | code | high claude-opus-5-6/medium (effort) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | escalation from low |
-| escalation | low | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | escalation from low |
+| escalation | low | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | escalation from low |
 | escalation | low | explore, docs | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/medium | high claude-opus-5-6/high (effort) | escalation from low |
-| escalation | low | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | escalation from low |
+| escalation | low | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | escalation from low |
 | escalation | low | ops | high claude-haiku-5-5/high (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | escalation from low |
 | escalation | low | uncertain | high claude-sonnet-5-5/medium (model from medium) | high claude-opus-5-5/high | high claude-opus-5-5/xhigh (effort) | escalation from low |
 | escalation | micro | code | high claude-opus-5-6/medium (effort) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | escalation from micro |
-| escalation | micro | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | escalation from micro |
+| escalation | micro | debug, plan | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | escalation from micro |
 | escalation | micro | explore, docs | high claude-sonnet-5-6/medium (model from medium) | high claude-opus-5-6/medium | high claude-opus-5-6/high (effort) | escalation from micro |
-| escalation | micro | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/max (effort) | escalation from micro |
+| escalation | micro | review | high claude-opus-5-6/high (effort) | high claude-opus-5-6/xhigh | high claude-opus-5-6/xhigh | escalation from micro |
 | escalation | micro | ops | high claude-haiku-5-5/high (model from medium) | high claude-opus-5-6/high | high claude-opus-5-6/xhigh (effort) | escalation from micro |
 | escalation | micro | uncertain | high claude-sonnet-5-5/medium (model from medium) | high claude-opus-5-5/high | high claude-opus-5-5/xhigh (effort) | escalation from micro |
 | escalation | uncertain | code, debug, explore, plan, review, ops, docs, uncertain | high claude-sonnet-5-5/medium (model from medium) | high claude-opus-5-5/high | high claude-opus-5-5/xhigh (effort) | escalation from medium |
@@ -306,9 +306,8 @@ repeated tool failure with an edit between.
 | --- | --- | --- | --- | --- | --- | --- |
 | plain | none | - | medium gpt-6-luna/medium (model from low) | medium gpt-6.2-sol/medium | medium gpt-6.2-sol/high (effort) | baseline |
 | plain | high | code | high gpt-6.2-sol/high (model from high) | high gpt-6.3-astra/high | high gpt-6.2-sol/xhigh (model from high) | classifier |
-| plain | high | debug, plan, review | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/xhigh | classifier |
+| plain | high | debug, plan, review, uncertain | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/xhigh | classifier |
 | plain | high | explore, ops, docs | high gpt-6.1-terra/medium (model from high) | high gpt-6.2-sol/high | high gpt-6.2-sol/xhigh (effort) | classifier |
-| plain | high | uncertain | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/max (effort) | classifier |
 | plain | medium | code | medium gpt-6-luna/medium (effort) | medium gpt-6-luna/high | medium gpt-6-luna/xhigh (effort) | classifier |
 | plain | medium | debug | medium gpt-6.1-terra/medium | medium gpt-6.1-terra/medium | medium gpt-6.2-sol/high (model from medium) | classifier |
 | plain | medium | explore, ops, docs | medium gpt-6.1-terra/medium | medium gpt-6.1-terra/medium | medium gpt-6.2-sol/medium (model from medium) | classifier |
@@ -345,22 +344,18 @@ repeated tool failure with an edit between.
 | budget | micro | code, debug, explore, plan, review, ops, docs, uncertain | medium gpt-6-luna/medium (model from low) | medium gpt-6.2-sol/medium | medium gpt-6.2-sol/high (effort) | budget |
 | budget | uncertain | code, debug, explore, plan, review, ops, docs, uncertain | medium gpt-6-luna/medium (model from low) | medium gpt-6.2-sol/medium | medium gpt-6.2-sol/high (effort) | budget |
 | budget | invalid | code, debug, explore, plan, review, ops, docs, uncertain | medium gpt-6-luna/medium (model from low) | medium gpt-6.2-sol/medium | medium gpt-6.2-sol/high (effort) | budget |
-| escalation | none | - | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/max (effort) | escalation from medium |
+| escalation | none | - | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/xhigh | escalation from medium |
 | escalation | high | code | high gpt-6.2-sol/high (model from high) | high gpt-6.3-astra/high | high gpt-6.2-sol/xhigh (model from high) | classifier |
-| escalation | high | debug, plan, review | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/xhigh | classifier |
+| escalation | high | debug, plan, review, uncertain | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/xhigh | classifier |
 | escalation | high | explore, ops, docs | high gpt-6.1-terra/medium (model from high) | high gpt-6.2-sol/high | high gpt-6.2-sol/xhigh (effort) | classifier |
-| escalation | high | uncertain | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/max (effort) | classifier |
 | escalation | medium | code | high gpt-6.2-sol/high (model from high) | high gpt-6.3-astra/high | high gpt-6.2-sol/xhigh (model from high) | escalation from medium |
-| escalation | medium | debug, plan, review | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/xhigh | escalation from medium |
+| escalation | medium | debug, plan, review, uncertain | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/xhigh | escalation from medium |
 | escalation | medium | explore, ops, docs | high gpt-6.1-terra/medium (model from high) | high gpt-6.2-sol/high | high gpt-6.2-sol/xhigh (effort) | escalation from medium |
-| escalation | medium | uncertain | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/max (effort) | escalation from medium |
 | escalation | low | code | high gpt-6.2-sol/high (model from high) | high gpt-6.3-astra/high | high gpt-6.2-sol/xhigh (model from high) | escalation from low |
-| escalation | low | debug, plan, review | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/xhigh | escalation from low |
+| escalation | low | debug, plan, review, uncertain | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/xhigh | escalation from low |
 | escalation | low | explore, ops, docs | high gpt-6.1-terra/medium (model from high) | high gpt-6.2-sol/high | high gpt-6.2-sol/xhigh (effort) | escalation from low |
-| escalation | low | uncertain | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/max (effort) | escalation from low |
 | escalation | micro | code | high gpt-6.2-sol/high (model from high) | high gpt-6.3-astra/high | high gpt-6.2-sol/xhigh (model from high) | escalation from micro |
-| escalation | micro | debug, plan, review | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/xhigh | escalation from micro |
+| escalation | micro | debug, plan, review, uncertain | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/xhigh | escalation from micro |
 | escalation | micro | explore, ops, docs | high gpt-6.1-terra/medium (model from high) | high gpt-6.2-sol/high | high gpt-6.2-sol/xhigh (effort) | escalation from micro |
-| escalation | micro | uncertain | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/max (effort) | escalation from micro |
-| escalation | uncertain | code, debug, explore, plan, review, ops, docs, uncertain | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/max (effort) | escalation from medium |
-| escalation | invalid | code, debug, explore, plan, review, ops, docs, uncertain | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/max (effort) | escalation from medium |
+| escalation | uncertain | code, debug, explore, plan, review, ops, docs, uncertain | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/xhigh | escalation from medium |
+| escalation | invalid | code, debug, explore, plan, review, ops, docs, uncertain | high gpt-6.2-sol/high (effort) | high gpt-6.2-sol/xhigh | high gpt-6.2-sol/xhigh | escalation from medium |

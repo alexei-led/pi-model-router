@@ -55,7 +55,107 @@ const clock = () => {
   return now;
 };
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+it.each([
+  {
+    api: 'openai-codex-responses',
+    status: undefined,
+    text: 'Codex error: The usage limit has been reached',
+    kind: 'quota',
+    minutes: 15,
+    resetKnown: false,
+  },
+  {
+    api: 'openai-codex-responses',
+    status: 429,
+    text: 'You have hit your ChatGPT usage limit (pro plan). Try again in ~4140 min.',
+    kind: 'quota',
+    minutes: 4140,
+    resetKnown: true,
+  },
+  {
+    api: 'anthropic-messages',
+    status: 400,
+    text: `400 {"type":"error","error":{"type":"invalid_request_error","message":"You're out of extra usage. Add funds."}}`,
+    kind: 'quota',
+    minutes: 15,
+    resetKnown: false,
+  },
+  {
+    api: 'anthropic-messages',
+    status: 400,
+    text: String.raw`400 {"type":"error","error":{"type":"invalid_request_error","message":"Invalid input: \"You're out of extra usage.\""}}`,
+    kind: 'request',
+    minutes: undefined,
+    resetKnown: false,
+  },
+  {
+    api: 'openai-codex-responses',
+    status: 429,
+    text: 'You have hit your ChatGPT usage limit.',
+    kind: 'capacity',
+    minutes: 0.25,
+    resetKnown: false,
+  },
+  {
+    api: 'openai-codex-responses',
+    status: 429,
+    text: 'Upstream quoted "You have hit your ChatGPT usage limit. Try again in ~4140 min."',
+    kind: 'capacity',
+    minutes: 0.25,
+    resetKnown: false,
+  },
+] as const)(
+  'classifies $text as $kind',
+  async ({ api, status, text, kind, minutes, resetKnown }) => {
+    const now = clock();
+    const observed = observeDelegateFailure(api, {});
+    if (status !== undefined)
+      await observed.options.onResponse?.({ status, headers: {} }, model());
+    const failure = observed.classify(text);
+    expect(failure.kind).toBe(kind);
+    if (kind === 'quota') expect(failure).toMatchObject({ shared: true });
+    const holds = createProviderHolds();
+    const hold = holds.record({ profiles: {} }, 'test/primary', failure);
+    if (minutes === undefined) expect(hold).toBeUndefined();
+    else
+      expect(hold).toMatchObject({ until: now + minutes * 60_000, resetKnown });
+  },
+);
+
+it('uses the next independent fallback after a Claude SDK extra-usage rejection', async () => {
+  const s = fixture();
+  const fetch = vi.fn<typeof globalThis.fetch>(() =>
+    Promise.resolve(
+      Response.json(
+        {
+          type: 'error',
+          error: {
+            type: 'invalid_request_error',
+            message: "You're out of extra usage. Add funds.",
+          },
+        },
+        { status: 400 },
+      ),
+    ),
+  );
+  vi.stubGlobal('fetch', fetch);
+  s.delegate.mockImplementationOnce((target, context, options) => {
+    const { compat: _compat, ...anthropic } = target;
+    return streamAnthropic(
+      { ...anthropic, api: 'anthropic-messages' },
+      normalizeContext(context),
+      { ...options, apiKey: 'fixture-key', maxRetries: 0 },
+    );
+  });
+  expect((await s.result(1)).result.model).toBe('sol');
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(s.calls()).toEqual(['opus', 'sol']);
+});
 
 it('uses an independent fallback until the shared Claude window resets', async () => {
   const now = clock();

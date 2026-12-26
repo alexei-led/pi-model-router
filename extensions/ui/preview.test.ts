@@ -41,6 +41,7 @@ it('matches every mode preference for all 56 built-in activity cells', async () 
     'Text-only, balanced-configured profiles. All targets are available and fit the request.',
     'Pins, effort overrides, soft-budget changes, live advice, cache holds and recovery are not applied here.',
     'These are preferred pairs, not measured quality, cost or actual generation guarantees.',
+    'See [quality mode](routing-modes.md#custom-and-non-openai-cells-default-policy) for how automatic effort changes treat `max`.',
     'See [routing modes](routing-modes.md) for controls, precedence and recovery.',
     '',
   ];

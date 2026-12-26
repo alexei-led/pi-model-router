@@ -306,8 +306,8 @@ the same `quotaGroup`:
 ```json
 {
   "models": {
-    "work-opus": { "model": "anthropic/claude-opus-5-5", "quotaGroup": "claude-work" },
-    "work-sonnet": { "model": "anthropic/claude-sonnet-5-5", "quotaGroup": "claude-work" }
+    "work-opus": { "model": "anthropic/claude-opus-5-6", "quotaGroup": "claude-work" },
+    "work-sonnet": { "model": "anthropic/claude-sonnet-5-6", "quotaGroup": "claude-work" }
   }
 }
 ```
@@ -321,6 +321,10 @@ still owns model registration and credentials.
   or billing block can hold a group. A model-specific limit, ordinary throttle
   or overload holds only that model. Held attempts are filtered before advice
   and checked again before dispatch. Even a pin can become ineligible.
+- Confirmed Codex usage limits and Claude extra-usage exhaustion count as
+  quota holds. The router uses the reset time from Codex's retry-in-minutes
+  notice when present. If every configured attempt is held, the router reports
+  the hold without calling a model.
 - A valid reset or `Retry-After` takes precedence. Without timing, capacity
   cooldown starts at 15 seconds and doubles on repeated failures after expiry
   up to 3 minutes; quota starts at 15 minutes and doubles up to 2 hours.

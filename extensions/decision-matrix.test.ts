@@ -620,11 +620,11 @@ describe('golden routing decision matrix', () => {
       }),
     );
     expect(differing).toEqual({
-      'reference/personal': { cells: 245, cost: 137, quality: 136 },
+      'reference/personal': { cells: 245, cost: 137, quality: 121 },
       'reference/work': { cells: 245, cost: 147, quality: 147 },
       'reference/openai': { cells: 245, cost: 43, quality: 124 },
-      'user/claude': { cells: 245, cost: 138, quality: 136 },
-      'user/openai': { cells: 245, cost: 133, quality: 124 },
+      'user/claude': { cells: 245, cost: 138, quality: 121 },
+      'user/openai': { cells: 245, cost: 133, quality: 102 },
     });
   });
 });

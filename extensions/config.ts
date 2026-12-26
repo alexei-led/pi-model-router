@@ -194,7 +194,7 @@ export const mergeConfig = (
       }
       continue;
     }
-    warnUnknownProfileKeys(profile, warnings);
+    warnUnknownProfileKeys(name, profile, warnings);
     const existing = isObjectRecord(mergedProfiles[name])
       ? mergedProfiles[name]
       : {};
@@ -1088,11 +1088,14 @@ const PROFILE_KEYS = [
 ];
 
 const warnUnknownProfileKeys = (
+  name: string,
   profile: Record<string, unknown>,
   warnings: string[],
 ): void => {
   if (Object.keys(profile).some((key) => !PROFILE_KEYS.includes(key)))
-    warnings.push('Ignored unknown profile keys.');
+    warnings.push(
+      `Ignored unknown keys in profile ${JSON.stringify(name)}. The installed router may be older than the config file.`,
+    );
 };
 
 /**
@@ -1411,7 +1414,7 @@ export const normalizeConfig = (raw: RawRouterConfig): ConfigLoadResult => {
       continue;
     }
     const profileRecord = isObjectRecord(profile) ? profile : {};
-    warnUnknownProfileKeys(profileRecord, warnings);
+    warnUnknownProfileKeys(name, profileRecord, warnings);
     const high = withUserModeRoutes(
       normalizeTierConfig(
         profileRecord.high,

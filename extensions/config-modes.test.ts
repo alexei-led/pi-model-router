@@ -147,7 +147,9 @@ describe('engine, credit cap and movement policy', () => {
     for (const result of [normalizeConfig(raw), loadRouterConfig('/repo')]) {
       expect(result.config.profiles.work?.engine).toBe('auto');
       expect(result.config.profiles.work).not.toHaveProperty('PRIVATE_VALUE');
-      expect(result.warnings).toEqual(['Ignored unknown profile keys.']);
+      expect(result.warnings).toEqual([
+        'Ignored unknown keys in profile "work". The installed router may be older than the config file.',
+      ]);
     }
   });
 

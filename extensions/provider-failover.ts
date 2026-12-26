@@ -95,7 +95,67 @@ const fetchCapable = (api: Api) =>
   api === 'openai-completions' ||
   api === 'openai-codex-responses';
 
-const classify = (evidence: Evidence | undefined, error: unknown): Failure => {
+const anthropicExtraUsage = (message: string) => {
+  // The Anthropic SDK prefixes the JSON body with the HTTP status.
+  try {
+    const body: unknown = JSON.parse(message.replace(/^400\s+/, ''));
+    if (typeof body !== 'object' || body === null || !('error' in body))
+      return false;
+    const { error } = body;
+    return (
+      typeof error === 'object' &&
+      error !== null &&
+      'type' in error &&
+      error.type === 'invalid_request_error' &&
+      'message' in error &&
+      typeof error.message === 'string' &&
+      /^You're out of extra usage(?:[.!]|$)/i.test(error.message)
+    );
+  } catch {
+    return false;
+  }
+};
+
+const subscriptionLimit = (
+  api: Api,
+  status: number,
+  message: string,
+  now: () => number,
+  retryAt: number | undefined,
+): Failure | undefined => {
+  if (
+    api === 'anthropic-messages' &&
+    status === 400 &&
+    anthropicExtraUsage(message)
+  )
+    return { kind: 'quota', shared: true, retryAt };
+  if (
+    api !== 'openai-codex-responses' ||
+    (status !== 429 && !Number.isNaN(status))
+  )
+    return undefined;
+  if (/^Codex error: The usage limit has been reached(?:\.|$)/i.test(message))
+    return { kind: 'quota', shared: true, retryAt };
+  // The adapter also emits the bare sentence for ambiguous HTTP 429s.
+  const limit =
+    /^You have hit your ChatGPT usage limit( \([\w-]+ plan\))?\.(?: Try again in ~(\d+) min\.)?$/i.exec(
+      message,
+    );
+  if (!limit || (!limit[1] && !limit[2])) return undefined;
+  const time = now();
+  return {
+    kind: 'quota',
+    shared: true,
+    retryAt: future(time + Number(limit[2]) * MINUTE, time) ?? retryAt,
+  };
+};
+
+const classify = (
+  evidence: Evidence | undefined,
+  error: unknown,
+  api: Api,
+  now: () => number,
+): Failure => {
   const message = (
     error instanceof Error
       ? error.message
@@ -110,6 +170,8 @@ const classify = (evidence: Evidence | undefined, error: unknown): Failure => {
     evidence && evidence.status >= 400 ? evidence.status : Number(textStatus);
   const retryAt =
     evidence && evidence.status >= 400 ? evidence.retryAt : undefined;
+  const subscription = subscriptionLimit(api, status, message, now, retryAt);
+  if (subscription) return subscription;
   if (
     status === 401 ||
     status === 403 ||
@@ -199,7 +261,7 @@ export const observeDelegateFailure = (
           }
         : {}),
     } satisfies SimpleStreamOptions,
-    classify: (error: unknown) => classify(evidence, error),
+    classify: (error: unknown) => classify(evidence, error, api, now),
   };
 };
 

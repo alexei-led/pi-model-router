@@ -20,13 +20,20 @@ const catalog: Record<
   string,
   { levels: readonly ThinkingLevel[]; price: number | undefined }
 > = {
-  opus: { levels: ['low', 'medium', 'high', 'xhigh', 'max'], price: 4 },
+  'scope/claude-opus-5-6': {
+    levels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    price: 4,
+  },
   sonnet: {
     levels: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'],
     price: 2,
   },
   haiku: { levels: ['off', 'low', 'medium', 'high'], price: 1 },
-  sol: { levels: ['off', 'low', 'medium', 'high', 'xhigh'], price: 2 },
+  'scope/gpt-6.2-sol': {
+    levels: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
+    price: 2,
+  },
+  'deepseek/claude-opus-test': { levels: ['low', 'high', 'max'], price: 4 },
   luna: { levels: ['off', 'low', 'medium', 'high'], price: 0.1 },
   free: { levels: ['off', 'low', 'medium', 'high'], price: 0 },
   freeToo: { levels: ['off', 'low', 'medium', 'high'], price: 0 },
@@ -37,28 +44,31 @@ type Shape = Partial<Record<RouterTier, [model: string, ThinkingLevel]>>;
 const shapes: Record<string, Shape> = {
   // design §2 expectation for built-in Claude defaults
   claudeDefaults: {
-    high: ['opus', 'xhigh'],
-    medium: ['opus', 'medium'],
+    high: ['scope/claude-opus-5-6', 'xhigh'],
+    medium: ['scope/claude-opus-5-6', 'medium'],
     low: ['haiku', 'high'],
     micro: ['haiku', 'off'],
   },
   // the user's claude-* and openai-* profiles
   claudeUser: {
-    high: ['opus', 'high'],
+    high: ['scope/claude-opus-5-6', 'high'],
     medium: ['sonnet', 'medium'],
     low: ['sonnet', 'low'],
     micro: ['haiku', 'off'],
   },
   openaiUser: {
-    high: ['sol', 'xhigh'],
-    medium: ['sol', 'medium'],
+    high: ['scope/gpt-6.2-sol', 'xhigh'],
+    medium: ['scope/gpt-6.2-sol', 'medium'],
     low: ['luna', 'medium'],
     micro: ['luna', 'off'],
   },
   zeroPrices: { medium: ['free', 'medium'], low: ['freeToo', 'medium'] },
   lowerFree: { medium: ['sonnet', 'medium'], low: ['free', 'medium'] },
   unknownPrice: { medium: ['unpriced', 'medium'], low: ['luna', 'medium'] },
-  noLow: { high: ['opus', 'high'], medium: ['sonnet', 'medium'] },
+  noLow: {
+    high: ['scope/claude-opus-5-6', 'high'],
+    medium: ['sonnet', 'medium'],
+  },
 };
 
 const run = (
@@ -95,7 +105,7 @@ describe('mode transform', () => {
     ['claudeDefaults', 'cost', 'medium', ['low', 'high', 'model']],
     ['claudeDefaults', 'cost', 'low', ['low', 'medium', 'effort']],
     ['claudeDefaults', 'cost', 'micro', ['micro', 'off', 'none']],
-    ['claudeDefaults', 'quality', 'high', ['high', 'max', 'effort']],
+    ['claudeDefaults', 'quality', 'high', ['high', 'xhigh', 'none']],
     ['claudeDefaults', 'quality', 'medium', ['medium', 'high', 'effort']],
     ['claudeDefaults', 'quality', 'low', ['medium', 'medium', 'model']],
     ['claudeDefaults', 'quality', 'micro', ['micro', 'off', 'none']],
@@ -148,7 +158,10 @@ describe('mode transform', () => {
     expect(
       run(required(shapes.openaiUser), 'quality', 'medium', false),
     ).toEqual({ sourceTier: 'medium', thinking: 'high', lever: 'effort' });
-    const maxed: Shape = { high: ['opus', 'high'], medium: ['luna', 'high'] };
+    const maxed: Shape = {
+      high: ['scope/claude-opus-5-6', 'high'],
+      medium: ['luna', 'high'],
+    };
     expect(run(maxed, 'quality', 'medium', true)?.sourceTier).toBe('high');
     expect(run(maxed, 'quality', 'medium', false)).toEqual({
       sourceTier: 'medium',
@@ -156,6 +169,41 @@ describe('mode transform', () => {
       lever: 'none',
     });
   });
+
+  it('uses the next tier when projecting xhigh would select max', () => {
+    const shape: Shape = {
+      medium: ['deepseek/claude-opus-test', 'high'],
+      high: ['scope/claude-opus-5-6', 'xhigh'],
+    };
+    expect(run(shape, 'quality', 'medium')).toEqual({
+      sourceTier: 'high',
+      thinking: 'xhigh',
+      lever: 'model',
+    });
+    shape.high = ['deepseek/claude-opus-test', 'max'];
+    expect(run(shape, 'quality', 'high')).toEqual({
+      sourceTier: 'high',
+      thinking: 'max',
+      lever: 'none',
+    });
+  });
+
+  it.each(['deepseek-v4', 'glm-5', 'kimi-k3', 'minimax-m3'])(
+    'can promote high to max for %s',
+    (id) => {
+      const model = `scope/${id}`;
+      expect(
+        transformRoute({
+          mode: 'quality',
+          tier: 'high',
+          routeAt: () => ({ tier: 'high', model, thinking: 'high' }),
+          project: (_pair, level) => clampEffort(level, ['low', 'high', 'max']),
+          inputPrice: () => undefined,
+          allowHigh: true,
+        }),
+      ).toEqual({ sourceTier: 'high', thinking: 'max', lever: 'effort' });
+    },
+  );
 
   it('returns nothing for an unconfigured tier', () => {
     expect(run(required(shapes.noLow), 'cost', 'low')).toBeUndefined();
