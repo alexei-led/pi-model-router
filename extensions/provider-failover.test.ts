@@ -3,6 +3,7 @@ import {
   normalizeContext,
 } from '@earendil-works/pi-ai';
 import { streamSimple as streamAnthropic } from '@earendil-works/pi-ai/api/anthropic-messages';
+import { streamSimple as streamCodex } from '@earendil-works/pi-ai/api/openai-codex-responses';
 import { afterEach, expect, it, vi } from 'vitest';
 import { normalizeConfig } from './config';
 import { aggregateDecisions } from './observability/stats';
@@ -70,14 +71,6 @@ it.each([
     resetKnown: false,
   },
   {
-    api: 'openai-codex-responses',
-    status: 429,
-    text: 'You have hit your ChatGPT usage limit (pro plan). Try again in ~4140 min.',
-    kind: 'quota',
-    minutes: 4140,
-    resetKnown: true,
-  },
-  {
     api: 'anthropic-messages',
     status: 400,
     text: `400 {"type":"error","error":{"type":"invalid_request_error","message":"You're out of extra usage. Add funds."}}`,
@@ -124,6 +117,56 @@ it.each([
     if (minutes === undefined) expect(hold).toBeUndefined();
     else
       expect(hold).toMatchObject({ until: now + minutes * 60_000, resetKnown });
+  },
+);
+
+it.each([
+  ['usage_limit_reached', 'quota', 4140],
+  ['rate_limit_error', 'capacity', 0.25],
+] as const)(
+  'keeps the Codex SDK HTTP 429 code %s distinct',
+  async (type, kind, minutes) => {
+    const now = clock();
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json(
+        {
+          error: { type, plan_type: 'pro', resets_at: now / 1000 + 4140 * 60 },
+        },
+        { status: 429 },
+      ),
+    );
+    const token = Buffer.from(
+      JSON.stringify({
+        'https://api.openai.com/auth': { chatgpt_account_id: 'fixture' },
+      }),
+    ).toString('base64');
+    const observed = observeDelegateFailure('openai-codex-responses', {
+      apiKey: `test.${token}.test`,
+      fetch,
+      transport: 'sse',
+      maxRetries: 0,
+    });
+    const { compat: _compat, ...target } = model('sol');
+    const result = await streamCodex(
+      { ...target, api: 'openai-codex-responses' },
+      normalizeContext(userContext()),
+      observed.options,
+    ).result();
+    expect(result.errorMessage).toBe(
+      'You have hit your ChatGPT usage limit (pro plan). Try again in ~4140 min.',
+    );
+    const failure = observed.classify(result.errorMessage);
+    if (kind === 'quota') expect(failure).toMatchObject({ shared: true });
+    const hold = createProviderHolds().record(
+      { profiles: {} },
+      'test/sol',
+      failure,
+    );
+    expect(hold).toMatchObject({
+      kind,
+      until: now + minutes * 60_000,
+      resetKnown: kind === 'quota',
+    });
   },
 );
 
