@@ -952,11 +952,42 @@ describe('mode transform in the route matrix', () => {
     expect(route(code)).toEqual(['test/haiku/high', 'test/backup/high']);
   });
 
-  it('raises effort in quality mode and keeps micro', () => {
+  it('raises effort in quality mode without promoting to max or changing micro', () => {
     const built = matrix('quality');
-    expect(route(plan(built, 'high'))).toEqual(['test/opus/max']);
+    expect(route(plan(built, 'high'))).toEqual(['test/opus/xhigh']);
     expect(route(plan(built, 'medium'))).toEqual(['test/opus/high']);
     expect(route(plan(built, 'micro'))).toEqual(['test/haiku/off']);
+  });
+
+  it('does not map an automatic quality step to max on a fallback', () => {
+    const configured: RouterProfile = {
+      high: {
+        model: 'test/opus',
+        thinking: 'high',
+        fallbacks: ['test/claude-fallback'],
+      },
+    };
+    const registry = (provider: string, id: string) =>
+      id === 'claude-fallback'
+        ? model(id, { thinkingLevelMap: { max: 'max' } })
+        : find(provider, id);
+    const quality = buildRouteMatrix(
+      configured,
+      registry,
+      false,
+      0,
+      undefined,
+      true,
+      undefined,
+      {
+        mode: 'quality',
+        budgetExceeded: false,
+      },
+    );
+    expect(route(plan(quality, 'high'))).toEqual([
+      'test/opus/xhigh',
+      'test/claude-fallback/high',
+    ]);
   });
 
   it('keeps balanced identical to the configured matrix', () => {

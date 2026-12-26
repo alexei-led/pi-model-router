@@ -3,6 +3,7 @@ import {
   normalizeContext,
 } from '@earendil-works/pi-ai';
 import { streamSimple as streamAnthropic } from '@earendil-works/pi-ai/api/anthropic-messages';
+import { streamSimple as streamCodex } from '@earendil-works/pi-ai/api/openai-codex-responses';
 import { afterEach, expect, it, vi } from 'vitest';
 import { normalizeConfig } from './config';
 import { aggregateDecisions } from './observability/stats';
@@ -55,7 +56,149 @@ const clock = () => {
   return now;
 };
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+it.each([
+  {
+    api: 'openai-codex-responses',
+    status: undefined,
+    text: 'Codex error: The usage limit has been reached',
+    kind: 'quota',
+    minutes: 15,
+    resetKnown: false,
+  },
+  {
+    api: 'anthropic-messages',
+    status: 400,
+    text: `400 {"type":"error","error":{"type":"invalid_request_error","message":"You're out of extra usage. Add funds."}}`,
+    kind: 'quota',
+    minutes: 15,
+    resetKnown: false,
+  },
+  {
+    api: 'anthropic-messages',
+    status: 400,
+    text: String.raw`400 {"type":"error","error":{"type":"invalid_request_error","message":"Invalid input: \"You're out of extra usage.\""}}`,
+    kind: 'request',
+    minutes: undefined,
+    resetKnown: false,
+  },
+  {
+    api: 'openai-codex-responses',
+    status: 429,
+    text: 'You have hit your ChatGPT usage limit.',
+    kind: 'capacity',
+    minutes: 0.25,
+    resetKnown: false,
+  },
+  {
+    api: 'openai-codex-responses',
+    status: 429,
+    text: 'Upstream quoted "You have hit your ChatGPT usage limit. Try again in ~4140 min."',
+    kind: 'capacity',
+    minutes: 0.25,
+    resetKnown: false,
+  },
+] as const)(
+  'classifies $text as $kind',
+  async ({ api, status, text, kind, minutes, resetKnown }) => {
+    const now = clock();
+    const observed = observeDelegateFailure(api, {});
+    if (status !== undefined)
+      await observed.options.onResponse?.({ status, headers: {} }, model());
+    const failure = observed.classify(text);
+    expect(failure.kind).toBe(kind);
+    if (kind === 'quota') expect(failure).toMatchObject({ shared: true });
+    const holds = createProviderHolds();
+    const hold = holds.record({ profiles: {} }, 'test/primary', failure);
+    if (minutes === undefined) expect(hold).toBeUndefined();
+    else
+      expect(hold).toMatchObject({ until: now + minutes * 60_000, resetKnown });
+  },
+);
+
+it.each([
+  ['usage_limit_reached', 'quota', 4140],
+  ['rate_limit_error', 'capacity', 0.25],
+] as const)(
+  'keeps the Codex SDK HTTP 429 code %s distinct',
+  async (type, kind, minutes) => {
+    const now = clock();
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json(
+        {
+          error: { type, plan_type: 'pro', resets_at: now / 1000 + 4140 * 60 },
+        },
+        { status: 429 },
+      ),
+    );
+    const token = Buffer.from(
+      JSON.stringify({
+        'https://api.openai.com/auth': { chatgpt_account_id: 'fixture' },
+      }),
+    ).toString('base64');
+    const observed = observeDelegateFailure('openai-codex-responses', {
+      apiKey: `test.${token}.test`,
+      fetch,
+      transport: 'sse',
+      maxRetries: 0,
+    });
+    const { compat: _compat, ...target } = model('sol');
+    const result = await streamCodex(
+      { ...target, api: 'openai-codex-responses' },
+      normalizeContext(userContext()),
+      observed.options,
+    ).result();
+    expect(result.errorMessage).toBe(
+      'You have hit your ChatGPT usage limit (pro plan). Try again in ~4140 min.',
+    );
+    const failure = observed.classify(result.errorMessage);
+    if (kind === 'quota') expect(failure).toMatchObject({ shared: true });
+    const hold = createProviderHolds().record(
+      { profiles: {} },
+      'test/sol',
+      failure,
+    );
+    expect(hold).toMatchObject({
+      kind,
+      until: now + minutes * 60_000,
+      resetKnown: kind === 'quota',
+    });
+  },
+);
+
+it('uses the next independent fallback after a Claude SDK extra-usage rejection', async () => {
+  const s = fixture();
+  const fetch = vi.fn<typeof globalThis.fetch>(() =>
+    Promise.resolve(
+      Response.json(
+        {
+          type: 'error',
+          error: {
+            type: 'invalid_request_error',
+            message: "You're out of extra usage. Add funds.",
+          },
+        },
+        { status: 400 },
+      ),
+    ),
+  );
+  vi.stubGlobal('fetch', fetch);
+  s.delegate.mockImplementationOnce((target, context, options) => {
+    const { compat: _compat, ...anthropic } = target;
+    return streamAnthropic(
+      { ...anthropic, api: 'anthropic-messages' },
+      normalizeContext(context),
+      { ...options, apiKey: 'fixture-key', maxRetries: 0 },
+    );
+  });
+  expect((await s.result(1)).result.model).toBe('sol');
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(s.calls()).toEqual(['opus', 'sol']);
+});
 
 it('uses an independent fallback until the shared Claude window resets', async () => {
   const now = clock();

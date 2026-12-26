@@ -87,6 +87,12 @@ export interface ModeTransform {
 
 const level = (value: ThinkingLevel) => THINKING_LEVELS.indexOf(value);
 const LOWEST_THINKING_ABOVE_MICRO = level('low');
+export const allowsAutomaticMax = (ref: string) =>
+  ref.includes('/') &&
+  /(?:^|[./:])(?:deepseek|glm|kimi|minimax)(?:[-.]|$)/i.test(
+    parseCanonicalModelRef(ref).modelId,
+  );
+
 const shift = (tier: RouterTier, step: 1 | -1): RouterTier | undefined =>
   ROUTER_TIERS[ROUTER_TIERS.indexOf(tier) - step];
 
@@ -154,7 +160,11 @@ export const transformRoute = (input: {
   )
     return keep;
   const effort = stepped(1);
-  if (effort && level(effort) > level(own.thinking))
+  if (
+    effort &&
+    (effort !== 'max' || allowsAutomaticMax(own.model)) &&
+    level(effort) > level(own.thinking)
+  )
     return { sourceTier: tier, thinking: effort, lever: 'effort' };
   const upperTier = shift(tier, 1) ?? 'high';
   const upper =

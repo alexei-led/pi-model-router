@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.28.0] - 2026-12-26
+
+### Summary
+
+Hold models when their subscription quota runs out, and stop raising Claude and GPT to `max` automatically in quality mode.
+
+### Changes
+
+- Recognize Codex usage-limit errors and Claude extra-usage exhaustion as quota holds. Use the reported Codex reset when available. Skip held models and try the configured fallbacks. If none can run, fail without another provider call. See [quota holds](docs/user-guide.md#share-a-quota-hold-across-models).
+- Quality mode no longer steps up to `max` except for DeepSeek, GLM, Kimi and MiniMax. Explicit effort choices still apply.
+- When no route is eligible, report missing models and unsupported inputs or effort levels. Identify the profile when warning about unknown profile keys.
+
+### Upgrade
+
+Restart Pi or run `/reload` after updating. No configuration migration is required.
+
+[Full changelog](https://github.com/alexei-led/pi-model-router/compare/v0.27.1...v0.28.0)
+
 ## [0.27.1] - 2026-12-22
 
 ### Summary

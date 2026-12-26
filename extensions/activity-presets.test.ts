@@ -511,6 +511,32 @@ it.each(['openai', 'anthropic'] as const)(
   },
 );
 
+it('does not apply a built-in quality preference if its effort maps to max', () => {
+  const profile = profileOf(generic());
+  const find = (provider: string, id: string) =>
+    model(id, {
+      provider,
+      thinkingLevelMap: id === 'gpt-6.2-sol' ? { max: 'max' } : {},
+    });
+  const quality = buildRouteMatrix(
+    profile,
+    find,
+    false,
+    0,
+    undefined,
+    true,
+    undefined,
+    {
+      mode: 'quality',
+      budgetExceeded: false,
+    },
+  );
+  expect(
+    quality.plans.find((plan) => plan.cell === 'code' && plan.tier === 'high')
+      ?.attempts[0],
+  ).toMatchObject({ model: 'work/gpt-6.3-astra', thinking: 'high' });
+});
+
 it('filters built-in cells for image support and context, without changing generic-first baseline selection', () => {
   const profile = profileOf(generic());
   const find = (provider: string, id: string) =>

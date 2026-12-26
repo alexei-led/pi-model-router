@@ -93,6 +93,10 @@ quality keeps high rather than promoting it to xhigh; only medium ops can promot
 high to xhigh. Explicit higher efforts, pins and effort overrides remain valid.
 This preference does not apply to other models or provider effort enums.
 Quality does not intentionally lower an eligible balanced route's effort on the same model.
+Quality does not automatically step up to `max` except for DeepSeek, GLM,
+Kimi and MiniMax. If the step maps to `max` on another model, quality tries
+the next tier instead. An explicitly set `max` remains valid.
+
 Declared next-tier routes, not prices, determine quality model upgrades; prices
 only establish cheaper cost-mode alternatives.
 

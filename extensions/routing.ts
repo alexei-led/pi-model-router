@@ -6,7 +6,7 @@ import {
 } from '@earendil-works/pi-ai';
 import { CONTEXT_FILL, DEFAULT_CONTEXT_WINDOW } from './constants';
 import { parseCanonicalModelRef, THINKING_LEVELS } from './domain';
-import { transformRoute } from './modes';
+import { allowsAutomaticMax, transformRoute } from './modes';
 import type {
   ModelDefinition,
   ModeProvenance,
@@ -124,6 +124,10 @@ const availableRouteAttempts = (
   imageAttached: boolean,
   thinkingOverrides?: RouterThinkingByTier,
   admit?: (pair: RoutePair) => boolean,
+  validation?: {
+    unavailable: Set<string>;
+    automaticEffort: ReadonlySet<RouterTier> | undefined;
+  },
 ): RouteAttempt[] =>
   ROUTER_TIERS.flatMap((tier) => {
     const config = profile[tier];
@@ -140,7 +144,17 @@ const availableRouteAttempts = (
       .flatMap((ref, index) => {
         try {
           const { provider, modelId } = parseCanonicalModelRef(ref);
-          const model = findModel(provider, modelId);
+          const model =
+            provider === 'router' ? undefined : findModel(provider, modelId);
+          if (!model) {
+            validation?.unavailable.add(`${ref}: not in the registry`);
+            return [];
+          }
+          const input = imageAttached ? 'image' : 'text';
+          if (!model.input.includes(input)) {
+            validation?.unavailable.add(`${ref}: no ${input} input`);
+            return [];
+          }
           const ownConfig =
             index === 0 ? config : config.resolvedFallbacks?.[index - 1];
           // A non-reasoning model defaults to off; any other unsupported
@@ -156,23 +170,26 @@ const availableRouteAttempts = (
           // Only declared levels narrow a route; undeclared means the registry's.
           const declaredLevels =
             ownConfig?.reasoning === false ? [] : ownConfig?.thinkingLevels;
-          const thinking = routeThinking(
-            { tier, model: target, thinking: requested },
-            findModel,
-            imageAttached,
-            declaredLevels,
-            profile.effortPolicy,
-          );
-          return thinking
-            ? [
-                {
-                  tier,
-                  model: target,
-                  thinking,
-                  ...(declaredLevels ? { declaredLevels } : {}),
-                },
-              ]
-            : [];
+          const supported = supportedEfforts(model, declaredLevels);
+          // An automatic step validated on the primary may map differently on a fallback.
+          const levels =
+            validation?.automaticEffort?.has(tier) &&
+            !allowsAutomaticMax(target)
+              ? supported.filter((level) => level !== 'max')
+              : supported;
+          const thinking = clampEffort(requested, levels, profile.effortPolicy);
+          if (!thinking) {
+            validation?.unavailable.add(`${ref}: no usable thinking level`);
+            return [];
+          }
+          return [
+            {
+              tier,
+              model: target,
+              thinking,
+              ...(declaredLevels ? { declaredLevels } : {}),
+            },
+          ];
         } catch {
           return [];
         }
@@ -418,6 +435,7 @@ export interface RouteMatrix {
   readonly plans: readonly RoutePlan[];
   readonly representatives: readonly RoutePlan[];
   readonly meaningfulActivities: boolean;
+  readonly unavailable?: readonly string[];
 }
 
 /** Resolve accepted intent without weakening an undeclared ops floor to generic. */
@@ -497,6 +515,7 @@ interface ModeCell {
   profile: RouterProfile;
   thinkingOverrides: RouterThinkingByTier | undefined;
   provenance: Partial<Record<RouterTier, ModeProvenance>>;
+  automaticEffort?: ReadonlySet<RouterTier>;
 }
 
 /**
@@ -542,6 +561,7 @@ const applyModeToCell = (
   const next: RouterProfile = { ...cellProfile };
   const overrides: RouterThinkingByTier = { ...thinkingOverrides };
   const provenance: ModeCell['provenance'] = {};
+  const automaticEffort = new Set<RouterTier>();
   for (const tier of ROUTER_TIERS) {
     // A manual effort override is a deliberate choice; the mode leaves it alone.
     if (!cellProfile[tier] || thinkingOverrides?.[tier]) continue;
@@ -578,10 +598,12 @@ const applyModeToCell = (
     if (
       preferred &&
       preferredPair &&
+      (userPreferred || preferredPair.thinking !== 'max') &&
       fits(preferredPair, preferred) &&
       (mode !== 'cost' || userPreferred || cheaper)
     ) {
       next[tier] = preferred;
+      if (!userPreferred) automaticEffort.add(tier);
       if (generic.effortPolicy !== 'table')
         overrides[tier] = preferredPair.thinking;
       provenance[tier] = Object.freeze({
@@ -634,11 +656,13 @@ const applyModeToCell = (
     if (result.lever === 'none') continue;
     next[tier] = configAt(result.sourceTier);
     overrides[tier] = result.thinking;
+    if (result.lever === 'effort') automaticEffort.add(tier);
   }
   return {
     profile: next,
     thinkingOverrides: Object.keys(overrides).length ? overrides : undefined,
     provenance,
+    automaticEffort,
   };
 };
 
@@ -667,6 +691,7 @@ export const buildRouteMatrix = (
     admit?: (pair: RoutePair) => boolean;
   },
 ): RouteMatrix => {
+  const unavailable = new Set<string>();
   const cells = [
     { cell: undefined, profile },
     ...(activityRouting && !pinnedTier
@@ -703,6 +728,7 @@ export const buildRouteMatrix = (
         imageAttached,
         moded.thinkingOverrides,
         mode?.admit,
+        { unavailable, automaticEffort: moded.automaticEffort },
       ),
     };
   });
@@ -761,10 +787,13 @@ export const buildRouteMatrix = (
         });
       }),
   );
-  return matrixFromPlans(plans);
+  return matrixFromPlans(plans, plans.length ? undefined : [...unavailable]);
 };
 
-const matrixFromPlans = (plans: RoutePlan[]): RouteMatrix => {
+const matrixFromPlans = (
+  plans: RoutePlan[],
+  unavailable?: string[],
+): RouteMatrix => {
   const representatives = BASELINE_TIER_ORDER.flatMap((tier) => {
     const plan = plans.find((entry) => entry.tier === tier);
     return plan ? [plan] : [];
@@ -772,6 +801,7 @@ const matrixFromPlans = (plans: RoutePlan[]): RouteMatrix => {
   return Object.freeze({
     plans: Object.freeze(plans),
     representatives: Object.freeze(representatives),
+    ...(unavailable?.length ? { unavailable: Object.freeze(unavailable) } : {}),
     meaningfulActivities: plans.some(
       (plan) =>
         plan.cell &&
@@ -809,6 +839,10 @@ export const selectBaselinePlan = (
   reasonCode: BaselineSelection['reasonCode'];
   isBudgetForced: boolean;
 } => {
+  if (!pinnedTier && matrix.unavailable?.length)
+    throw new Error(
+      `No eligible route for profile "${profileName}": ${matrix.unavailable.join('; ')}.`,
+    );
   const lower = matrix.plans.filter((plan) => plan.tier !== 'high');
   const pool = pinnedTier
     ? matrix.plans.filter((plan) => !plan.cell)

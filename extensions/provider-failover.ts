@@ -1,4 +1,5 @@
 import type { Api, SimpleStreamOptions } from '@earendil-works/pi-ai';
+import { isObjectRecord } from './domain';
 import { canonicalModelIdentity } from './model-metadata';
 import type { RouterConfig, RouterHold } from './types';
 
@@ -95,7 +96,92 @@ const fetchCapable = (api: Api) =>
   api === 'openai-completions' ||
   api === 'openai-codex-responses';
 
-const classify = (evidence: Evidence | undefined, error: unknown): Failure => {
+// The Codex adapter synthesizes the same plan/reset sentence for other 429s.
+// Inspect a bounded copy of the error body; keep only the quota signal.
+const confirmedCodexQuota = async (response: Response): Promise<boolean> => {
+  try {
+    const reader = response.clone().body?.getReader();
+    if (!reader) return false;
+    const decoder = new TextDecoder();
+    let bytes = 0;
+    let text = '';
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > 4096) return false;
+        text += decoder.decode(value, { stream: true });
+      }
+      const body: unknown = JSON.parse(text + decoder.decode());
+      if (!isObjectRecord(body) || !isObjectRecord(body.error)) return false;
+      return (body.error.code || body.error.type) === 'usage_limit_reached';
+    } finally {
+      // Cancelling a tee branch can wait for the adapter to read its branch.
+      void reader.cancel().catch(() => undefined);
+    }
+  } catch {
+    return false;
+  }
+};
+
+const anthropicExtraUsage = (message: string) => {
+  // The Anthropic SDK prefixes the JSON body with the HTTP status.
+  try {
+    const body: unknown = JSON.parse(message.replace(/^400\s+/, ''));
+    if (!isObjectRecord(body) || !isObjectRecord(body.error)) return false;
+    const { error } = body;
+    return (
+      error.type === 'invalid_request_error' &&
+      typeof error.message === 'string' &&
+      /^You're out of extra usage(?:[.!]|$)/i.test(error.message)
+    );
+  } catch {
+    return false;
+  }
+};
+
+const subscriptionLimit = (
+  api: Api,
+  status: number,
+  message: string,
+  now: () => number,
+  retryAt: number | undefined,
+  codexQuota: boolean,
+): Failure | undefined => {
+  if (
+    api === 'anthropic-messages' &&
+    status === 400 &&
+    anthropicExtraUsage(message)
+  )
+    return { kind: 'quota', shared: true, retryAt };
+  if (
+    api !== 'openai-codex-responses' ||
+    (status !== 429 && !Number.isNaN(status))
+  )
+    return undefined;
+  if (/^Codex error: The usage limit has been reached(?:\.|$)/i.test(message))
+    return { kind: 'quota', shared: true, retryAt };
+  if (!codexQuota) return undefined;
+  const minutes =
+    /^You have hit your ChatGPT usage limit(?: \([^\r\n]+ plan\))?\. Try again in ~(\d+) min\.$/i.exec(
+      message,
+    )?.[1];
+  const time = now();
+  return {
+    kind: 'quota',
+    shared: true,
+    retryAt: future(time + Number(minutes) * MINUTE, time) ?? retryAt,
+  };
+};
+
+const classify = (
+  evidence: Evidence | undefined,
+  error: unknown,
+  api: Api,
+  now: () => number,
+  codexQuota: boolean,
+): Failure => {
   const message = (
     error instanceof Error
       ? error.message
@@ -110,6 +196,15 @@ const classify = (evidence: Evidence | undefined, error: unknown): Failure => {
     evidence && evidence.status >= 400 ? evidence.status : Number(textStatus);
   const retryAt =
     evidence && evidence.status >= 400 ? evidence.retryAt : undefined;
+  const subscription = subscriptionLimit(
+    api,
+    status,
+    message,
+    now,
+    retryAt,
+    codexQuota,
+  );
+  if (subscription) return subscription;
   if (
     status === 401 ||
     status === 403 ||
@@ -164,6 +259,7 @@ export const observeDelegateFailure = (
   now = Date.now,
 ) => {
   let evidence: Evidence | undefined;
+  let codexQuota = false;
   return {
     options: {
       ...options,
@@ -184,6 +280,7 @@ export const observeDelegateFailure = (
         ? {
             fetch: async (resource, init) => {
               evidence = undefined;
+              codexQuota = false;
               const response = await (options.fetch ?? globalThis.fetch)(
                 resource,
                 init,
@@ -194,12 +291,15 @@ export const observeDelegateFailure = (
                 (name) => response.headers.get(name),
                 now(),
               );
+              if (api === 'openai-codex-responses' && response.status === 429)
+                codexQuota = await confirmedCodexQuota(response);
               return response;
             },
           }
         : {}),
     } satisfies SimpleStreamOptions,
-    classify: (error: unknown) => classify(evidence, error),
+    classify: (error: unknown) =>
+      classify(evidence, error, api, now, codexQuota),
   };
 };
 
