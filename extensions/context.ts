@@ -6,7 +6,10 @@ import {
   type Message,
   type UserMessage,
 } from '@earendil-works/pi-ai';
-import type { SessionEntry } from '@earendil-works/pi-coding-agent';
+import {
+  convertToLlm,
+  type SessionEntry,
+} from '@earendil-works/pi-coding-agent';
 import { DEFAULT_CLASSIFIER_CONTEXT } from './constants';
 import { isObjectRecord } from './domain';
 import {
@@ -159,17 +162,23 @@ export const promptControlUser = (
     : undefined;
 };
 
+const declaredRouterIntent = (
+  entry: Extract<SessionEntry, { type: 'custom_message' }>,
+) => {
+  const details: unknown = entry.details;
+  return isObjectRecord(details) &&
+    isObjectRecord(details.router) &&
+    'intent' in details.router
+    ? details.router
+    : undefined;
+};
+
 const isNotification = (
   entry: Extract<SessionEntry, { type: 'custom_message' }>,
   notificationTypes: readonly string[],
 ): boolean => {
-  const details: unknown = entry.details;
-  if (
-    isObjectRecord(details) &&
-    isObjectRecord(details.router) &&
-    'intent' in details.router
-  )
-    return details.router.intent === 'notification';
+  const declared = declaredRouterIntent(entry);
+  if (declared) return declared.intent === 'notification';
   // Exact completion types resume the parent's task; unknown custom types remain steering.
   return (
     entry.customType === 'subagent-notify' ||
@@ -206,6 +215,88 @@ export const notificationMessageIndices = (
       ? [index]
       : [],
   );
+};
+
+/** Only an exact, unambiguous native intercom entry can use the cache gate. */
+export const unmarkedIntercomTurn = (
+  context: Context,
+  branch: readonly SessionEntry[],
+  ignored: ReadonlySet<number>,
+): boolean => {
+  const index = context.messages.findLastIndex(
+    (message, position) => message.role === 'user' && !ignored.has(position),
+  );
+  const tail = context.messages[index];
+  if (tail?.role !== 'user') return false;
+  const key = userMessageKey(tail.timestamp, tail.content);
+  let match = false;
+  for (const entry of branch) {
+    const native =
+      entry.type === 'custom_message'
+        ? { timestamp: Date.parse(entry.timestamp), content: entry.content }
+        : entry.type === 'message' && entry.message?.role === 'user'
+          ? entry.message
+          : undefined;
+    if (
+      native?.timestamp !== tail.timestamp ||
+      userMessageKey(native.timestamp, native.content) !== key
+    )
+      continue;
+    if (
+      match ||
+      entry.type !== 'custom_message' ||
+      entry.customType !== 'intercom_message' ||
+      declaredRouterIntent(entry)
+    )
+      return false;
+    match = true;
+  }
+  return match;
+};
+
+/** Local commands produce native entries but Pi projects them as user text. */
+export const localOutputMessageIndices = (
+  context: Context,
+  branch: readonly SessionEntry[],
+): number[] => {
+  const keys = new Set<string>();
+  for (const entry of branch) {
+    if (entry.type === 'message' && entry.message?.role === 'bashExecution') {
+      const [projected] = convertToLlm([entry.message]);
+      if (projected?.role === 'user')
+        keys.add(userMessageKey(projected.timestamp, projected.content));
+    } else if (
+      entry.type === 'custom_message' &&
+      (entry.customType === 'router-status' ||
+        entry.customType === 'router-inspector')
+    ) {
+      keys.add(userMessageKey(Date.parse(entry.timestamp), entry.content));
+    }
+  }
+  if (!keys.size) return [];
+  return context.messages.flatMap((message, index) =>
+    message.role === 'user' &&
+    keys.has(userMessageKey(message.timestamp, message.content))
+      ? [index]
+      : [],
+  );
+};
+
+export const classifierEvidence = (
+  context: Context,
+  notifications: readonly number[],
+  localOutput: ReadonlySet<number>,
+) => {
+  if (!localOutput.size) return undefined;
+  const messages: Message[] = [];
+  const indices: number[] = [];
+  const retained = new Set(notifications);
+  for (const [index, message] of context.messages.entries()) {
+    if (localOutput.has(index)) continue;
+    if (retained.has(index)) indices.push(messages.length);
+    messages.push(message);
+  }
+  return { context: { ...context, messages }, notificationIndices: indices };
 };
 
 const utf8 = new TextEncoder();

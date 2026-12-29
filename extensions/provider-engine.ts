@@ -1,10 +1,12 @@
 import type { Api, AssistantMessage, Model } from '@earendil-works/pi-ai';
+import { selectedAdviceConfidence } from './choice';
 import { type EngineInput, selectEngineRoute } from './engine/selection';
 import type { EngineSnapshot } from './engine/snapshot';
 import { effectivePolicy } from './modes';
 import type { RequestEconomics } from './provider-economics';
 import { type LearningTicket, opaqueId } from './provider-learning';
 import { activityForPlan, planForActivity, type RouteMatrix } from './routing';
+import { switchCostAllowance } from './switch-policy';
 import type {
   RoutePair,
   RoutePlan,
@@ -32,6 +34,7 @@ interface Selection {
   advised: SelectedRoute;
   bypass: EngineInput['bypass'];
   continuing: boolean;
+  unmarkedIntercom?: boolean;
   progressAllowed: boolean;
   economics: RequestEconomics;
   ticket: LearningTicket;
@@ -65,6 +68,12 @@ export const bindEngine = (selection: Selection) => {
     ticket,
   } = selection;
   const incumbent = selection.continuing ? ticket.incumbent : undefined;
+  const intercom =
+    selection.unmarkedIntercom && (!bypass || bypass === 'no-advice')
+      ? ticket.incumbent
+      : undefined;
+  const reference = incumbent ?? intercom;
+  const policy = effectivePolicy(config, mode, profile);
   const diagnostics = advised.decision.classification;
   const activity = advised.decision.activity;
   const tier = advised.plan.tier;
@@ -106,17 +115,17 @@ export const bindEngine = (selection: Selection) => {
   else if (bypass === 'native') plans.push(table.plan);
   else throw new Error('No current route for the selected cell.');
   const source =
-    incumbent &&
+    reference &&
     plans.find(
       (plan) =>
-        plan.tier === incumbent.pair.tier && plan.cell === incumbent.cell,
+        plan.tier === reference.pair.tier && plan.cell === reference.cell,
     );
   const actual =
-    incumbent &&
+    reference &&
     source?.attempts.find(
       (pair) =>
-        pair.model === incumbent.pair.model &&
-        pair.thinking === incumbent.pair.thinking,
+        pair.model === reference.pair.model &&
+        pair.thinking === reference.pair.thinking,
     );
   const preference = advice && advised.decision.activityPreference;
   const bind = (plan: RoutePlan, pair: RoutePair) => {
@@ -128,8 +137,9 @@ export const bindEngine = (selection: Selection) => {
       planForActivity(profile, matrix, plan.tier, preference, true)?.id ===
         plan.id;
     const quote = economics.quote(pair, mode, activity ?? plan.cell, {
-      compare: !!actual,
+      compare: !!actual && !!incumbent,
       shortWork: advice?.shortWork,
+      intercom: !!actual && !!intercom,
     });
     const route = {
       id,
@@ -146,17 +156,30 @@ export const bindEngine = (selection: Selection) => {
       cell: plan.cell,
       activityEligible,
       ...quote?.facts,
+      intercomConfidence:
+        intercom && advice && diagnostics
+          ? selectedAdviceConfidence(diagnostics, {
+              tier: pair.tier !== intercom.pair.tier,
+              activity: plan.cell !== intercom.cell,
+            })
+          : undefined,
     };
     return { plan, pair, activity, candidate, route };
   };
   // A Table continuation can still target a fallback after learning was
   // fenced. Only the cell primary competes; neither stay creates a new plan.
   const tableRoute = bind(table.plan, tablePair);
+  const retainedFallback =
+    source && actual && actual !== source.attempts[0]
+      ? bind(source, actual)
+      : undefined;
   const fallback =
     tablePair !== table.plan.attempts[0]
       ? tableRoute
-      : source && actual && actual !== source.attempts[0]
-        ? bind(source, actual)
+      : incumbent ||
+          (retainedFallback?.candidate.warm &&
+            retainedFallback.candidate.intercomInputUsd !== undefined)
+        ? retainedFallback
         : undefined;
   const cells = plans.map((plan) =>
     plan === table.plan && tablePair === plan.attempts[0]
@@ -165,18 +188,27 @@ export const bindEngine = (selection: Selection) => {
   );
   const bindings = fallback ? [...cells, fallback] : cells;
   const current = actual && bindings.find((entry) => entry.pair === actual);
+  const priced = current?.candidate.intercomInputUsd;
+  const intercomCache =
+    intercom && current?.candidate.warm && priced !== undefined
+      ? {
+          referenceId: current.candidate.id,
+          limitUsd: priced * switchCostAllowance(policy.costSensitivity),
+        }
+      : undefined;
   const input: EngineInput = {
     engine,
     mode,
-    policy: effectivePolicy(config, mode, profile),
+    policy,
+    intercomCache,
     candidates: cells.map((entry) => entry.candidate),
     fallbackIncumbent: fallback?.candidate,
     tableId: tableRoute.candidate.id,
-    incumbentId: current?.candidate.id,
-    continuing: !!current,
+    incumbentId: incumbent ? current?.candidate.id : undefined,
+    continuing: !!current && !!incumbent,
     scope: current && incumbent ? incumbent.scope : String(ticket.sequence),
     dwellRequests: current && incumbent ? incumbent.dwell : 0,
-    votes: current ? structuredClone(incumbent?.votes) : undefined,
+    votes: current && incumbent ? structuredClone(incumbent.votes) : undefined,
     advice,
     bypass,
     coldCreditCapUsd: profile.coldCreditCapUsd,

@@ -130,6 +130,9 @@ const legacyCosts = (input: SwitchPolicyInput, horizon: number) => {
   };
 };
 
+export const switchCostAllowance = (sensitivity: number): number =>
+  1 + 2 * (1 - sensitivity);
+
 /** Catalog estimates guide model switches; they are not cache-hit promises or billing. */
 export const evaluateSwitch = (
   input: SwitchPolicyInput,
@@ -192,7 +195,7 @@ export const evaluateSwitch = (
   const confidenceOverride =
     input.adviceConfidence !== undefined &&
     input.adviceConfidence >= policy.strongAdviceConfidence;
-  const allowance = 1 + 2 * (1 - policy.costSensitivity);
+  const allowance = switchCostAllowance(policy.costSensitivity);
   const accepted =
     confidenceOverride || costs.switchUsd <= costs.stayUsd * allowance;
   const reason = confidenceOverride

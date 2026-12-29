@@ -36,6 +36,8 @@ export interface EngineInput extends MovementContext {
   /** Stay-only attempt for a validated incumbent or a direct Table continuation. */
   fallbackIncumbent?: EngineCandidate | undefined;
   incumbentId?: string | undefined;
+  /** Pricing only. Does not authorize task continuity, dwell, or votes. */
+  intercomCache?: { referenceId: string; limitUsd: number } | undefined;
   coldCreditCapUsd?: number | undefined;
   continuing: boolean;
   /** Opaque owner + branch + task + effective policy (including mode and engine). */
@@ -66,6 +68,7 @@ export interface EngineChoice {
     | 'unrated-table'
     | 'unrated-incumbent'
     | 'activity'
+    | 'intercom-cost'
     | 'stale'
     | 'bypass'
     | MovementHold;
@@ -93,7 +96,12 @@ export const validEngineMatrix = (
     votes?: Omit<EngineVotes, 'scope'> | undefined;
   },
 ): boolean => {
-  const { candidates, fallbackIncumbent: fallback, incumbentId } = input;
+  const {
+    candidates,
+    fallbackIncumbent: fallback,
+    incumbentId,
+    intercomCache,
+  } = input;
   if (candidates.length > ROUTER_TIERS.length * (ROUTER_ACTIVITIES.length + 1))
     return false;
   const ids = new Set<string>();
@@ -111,6 +119,16 @@ export const validEngineMatrix = (
     ids.add(id);
     cells.add(key);
   }
+  if (
+    intercomCache &&
+    (!Number.isFinite(intercomCache.limitUsd) ||
+      intercomCache.limitUsd < 0 ||
+      !(
+        ids.has(intercomCache.referenceId) ||
+        fallback?.id === intercomCache.referenceId
+      ))
+  )
+    return false;
   if (!fallback) return true;
   const source = candidates.find(
     (c) => c.tier === fallback.tier && c.cell === fallback.cell,
@@ -120,7 +138,8 @@ export const validEngineMatrix = (
     !!fallback.id &&
     (input.continuing
       ? fallback.id === incumbentId
-      : fallback.id === input.tableId &&
+      : (fallback.id === input.tableId ||
+          fallback.id === intercomCache?.referenceId) &&
         incumbentId === undefined &&
         input.votes === undefined &&
         input.dwellRequests === 0) &&
@@ -276,6 +295,33 @@ const select = (
   };
 };
 
+const intercomChoice = (
+  input: EngineInput,
+  choice: EngineChoice,
+  auto: boolean,
+): EngineChoice => {
+  const gate = input.intercomCache;
+  if (!gate || (input.bypass && input.bypass !== 'no-advice')) return choice;
+  const routes = engineRoutes(input);
+  const current = routes.find((candidate) => candidate.id === gate.referenceId);
+  const next = routes.find((candidate) => candidate.id === choice.servedId);
+  if (
+    !current?.warm ||
+    !current.modelId ||
+    !next?.modelId ||
+    next.modelId === current.modelId ||
+    current.quotaHeld ||
+    (auto &&
+      autoRestriction(current, input.mode, false, input.coldCreditCapUsd)) ||
+    next.intercomInputUsd === undefined ||
+    !(next.intercomInputUsd > gate.limitUsd) ||
+    (next.intercomConfidence ?? -1) >=
+      (input.policy?.strongAdviceConfidence ?? 0.9)
+  )
+    return choice;
+  return { ...choice, servedId: current.id, reason: 'intercom-cost' };
+};
+
 /** Commit returned votes only for a current successful terminal result. Discard
  * them on a different actual attempt; neither proposals nor Shadow are outcomes. */
 export const selectEngineRoute = (input: EngineInput): EngineDecision => {
@@ -302,15 +348,16 @@ export const selectEngineRoute = (input: EngineInput): EngineDecision => {
     engine === 'shadow'
       ? select(input, table, true, stale, prior?.auto)
       : undefined;
+  const choice = intercomChoice(input, live.choice, engine === 'auto');
   const fresh = !bypass && !stale ? advice : undefined;
   const sequence = fresh?.sequence ?? prior?.sequence;
-  const stayed = live.choice.servedId === input.incumbentId;
+  const stayed = choice.servedId === input.incumbentId;
   const tableBallot = engine === 'auto' ? undefined : live.ballot;
   const autoBallot = engine === 'auto' ? live.ballot : shadow?.ballot;
   return {
     engine,
-    ...live.choice,
-    ...(shadow ? { shadow: shadow.choice } : {}),
+    ...choice,
+    ...(shadow ? { shadow: intercomChoice(input, shadow.choice, true) } : {}),
     ...(fresh ? { demand: tierDemand(fresh.tier) } : {}),
     ...(sequence !== undefined && live.choice.servedId
       ? {

@@ -103,6 +103,8 @@ const capture = (
       horizonUpperUsd: c.horizonUpperUsd,
       horizonDeltaUsd: c.horizonDeltaUsd,
       shortDeltaUsd: c.shortDeltaUsd,
+      intercomInputUsd: c.intercomInputUsd,
+      intercomConfidence: c.intercomConfidence,
       autoUse: autoUse(c.autoUse),
     };
   };
@@ -110,7 +112,9 @@ const capture = (
   const fallbackIncumbent =
     input.fallbackIncumbent && project(input.fallbackIncumbent);
   const selectedId = result.servedId && ids.get(result.servedId);
-  if (!selectedId) return;
+  const cacheReference =
+    input.intercomCache && ids.get(input.intercomCache.referenceId);
+  if (!selectedId || (input.intercomCache && !cacheReference)) return;
   const votes =
     input.continuing && input.votes?.scope === scope ? input.votes : undefined;
   if (
@@ -145,6 +149,13 @@ const capture = (
       tableId: ids.get(input.tableId) ?? '',
       continuing: input.continuing,
       incumbentId: incumbentId === undefined ? undefined : ids.get(incumbentId),
+      intercomCache:
+        cacheReference && input.intercomCache
+          ? {
+              referenceId: cacheReference,
+              limitUsd: input.intercomCache.limitUsd,
+            }
+          : undefined,
       dwellRequests: input.dwellRequests,
       bypass: input.bypass,
       coldCreditCapUsd: input.coldCreditCapUsd,

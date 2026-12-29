@@ -24,6 +24,7 @@ import {
   responseModelDiffers,
 } from './context';
 import { isRouterTier, parseCanonicalModelRef } from './domain';
+import { usesOneHourWrites } from './economics/cache';
 import type { EffortClaim } from './effort-queue';
 import { type EscalationState, updateEscalation } from './escalation';
 import { effectivePolicy } from './modes';
@@ -127,6 +128,10 @@ interface RequestRouteInput {
   isNativeRequestCurrent?: (scope?: RequestScope) => boolean;
   context: Context;
   notificationIndices?: readonly number[] | undefined;
+  unmarkedIntercom?: boolean;
+  classifierEvidence?:
+    | Pick<ClassifierRequest, 'context' | 'notificationIndices'>
+    | undefined;
   registry: RoutingRegistry;
   identity: RouterRequestIdentity;
   pinnedTier?: RouterTier;
@@ -467,6 +472,12 @@ const classifierScope = (input: RequestRouteInput): ClassifierCircuitScope => {
   };
 };
 
+const evidenceFor = (input: RequestRouteInput) =>
+  input.classifierEvidence ?? {
+    context: input.context,
+    notificationIndices: input.notificationIndices,
+  };
+
 const runBackgroundReview = async (
   input: RequestRouteInput,
   matrix: RouteMatrix,
@@ -483,8 +494,7 @@ const runBackgroundReview = async (
   const routingDeadline =
     performance.now() + (advisor.timeoutMs ?? DEFAULT_CLASSIFIER_TIMEOUT_MS);
   const request: ClassifierRequest = {
-    context: input.context,
-    notificationIndices: input.notificationIndices,
+    ...evidenceFor(input),
     ...(activityCandidates
       ? {
           ...((input.goalScope?.current ?? input.goalScope?.previous)
@@ -782,8 +792,7 @@ const chooseAdvisorRoute = async (
     performance.now() + (advisor.timeoutMs ?? DEFAULT_CLASSIFIER_TIMEOUT_MS);
   const circuit = classifierScope(input);
   const request: ClassifierRequest = {
-    context: input.context,
-    notificationIndices: input.notificationIndices,
+    ...evidenceFor(input),
     ...(activityCandidates
       ? {
           ...((input.goalScope?.current ?? input.goalScope?.previous)
@@ -907,9 +916,9 @@ const chooseAdvisorRoute = async (
         : (input.goalScope.current ??
           (result.goalRelation === 'new-task'
             ? currentGoalExcerpt(
-                input.context,
+                request.context,
                 Math.min(256, Math.floor((advisor.maxStateTokens ?? 0) / 4)),
-                input.notificationIndices,
+                request.notificationIndices,
                 advisor.context,
               )
             : undefined));
@@ -1060,6 +1069,8 @@ const applySwitchPolicy = (
     (current.proposed.cache ||
       next.proposed.cache ||
       input.cacheRetention === 'none' ||
+      usesOneHourWrites(current.proposed) ||
+      usesOneHourWrites(next.proposed) ||
       policy.returnRule !== undefined);
   const decision = evaluateSwitch({
     ...(useEconomics
@@ -1628,8 +1639,12 @@ export const prepareRouterRequest = async (
     economics,
     ticket,
     continuing: !!continuing,
+    unmarkedIntercom:
+      !!input.unmarkedIntercom &&
+      !toolContinuation &&
+      ticket.incumbent?.turn === input.identity.previousTurn,
     decisionFor: (plan, pair) =>
-      decisionForPlan(input, plan, 'classifier', pair),
+      decisionForPlan(input, plan, advised.decision.reasonCode, pair),
     progressAllowed: progressAllowed(input),
     bypass: engineBypass(
       input,

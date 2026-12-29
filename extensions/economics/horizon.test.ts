@@ -51,6 +51,48 @@ describe('priceHorizon', () => {
     expect(result.billing).toBe('credits');
   });
 
+  it('prices Anthropic one-hour writes in cold, partial, later and return scenarios', () => {
+    const current: PriceCandidate = {
+      ...terra,
+      model: model('anthropic-fixture', {
+        api: 'anthropic-messages',
+        cost: { input: 4, output: 8, cacheRead: 0.4, cacheWrite: 5 },
+      }),
+      retention: 'long',
+      reuse: {
+        readTokens: 60_000,
+        laterHitRate: 0.5,
+        returnLossTokens: 20_000,
+      },
+    };
+    const input = { ...workload, prefixTokens: 80_000 };
+    const price = required(priceHorizon(current, input));
+    expect(price.coldUsd).toBeCloseTo(0.08 + 0.64 + 0.016, 10);
+    expect(price.firstUsd).toBeCloseTo(0.08 + 0.024 + 0.16 + 0.016, 10);
+    expect(price.laterUsd).toBeCloseTo(0.08 + 0.016 + 0.32 + 0.016, 10);
+    expect(priceSwitch(current, terra, input)?.returnPenaltyUsd).toBeCloseTo(
+      0.16 - 0.008,
+      10,
+    );
+    const short = required(
+      priceHorizon({ ...current, retention: 'short' }, input),
+    );
+    expect(short.coldUsd).toBeCloseTo(0.08 + 0.4 + 0.016, 10);
+    const unsupported = model('unsupported', {
+      ...current.model,
+      ...{ compat: { supportsLongCacheRetention: false } },
+    });
+    expect(
+      priceHorizon({ ...current, model: unsupported }, input)?.coldUsd,
+    ).toBe(short.coldUsd);
+    expect(priceHorizon({ ...terra, retention: 'long' }, input)).toEqual(
+      priceHorizon(terra, input),
+    );
+    expect(
+      priceHorizon({ ...current, cache: undefined }, input)?.upperUsd,
+    ).toBeCloseTo(5 * price.coldUsd, 10);
+  });
+
   it('prices automatic misses as regular input and clamps reuse to the current prefix', () => {
     const price = required(
       priceHorizon(

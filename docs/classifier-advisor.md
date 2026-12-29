@@ -462,8 +462,13 @@ The router uses native branch metadata, never message wording:
 
 Type names match literally: `intercom_message` is not a regex or a prompt-text
 pattern. Text such as `**From a peer**` alone never suppresses a new user goal.
-Without configuration, unmarked intercom messages still act as steering. Project
-files cannot set notification types.
+Unmarked intercom messages still get initial advice as potential new tasks.
+If the prior physical route is still eligible and has evidence of reusable cache,
+Table and Auto can keep it when the proposed first input would cost more than
+the switch policy allows. Strong advice can move it. This price comparison
+does not keep the old task or its votes, hide the new message, or override a
+pin, explicit control, or safeguard. To bypass it for an assignment, send
+explicit `steering` intent. Project files cannot set notification types.
 
 Recognition requires matching content and timestamp on the current native
 branch. Missing or ambiguous provenance retains steering behavior. Notification
@@ -494,11 +499,15 @@ The classifier gets bounded text, not the whole Pi transcript:
   A successful current-loop result does not revive a previous error.
 
 The router excludes system prompts, tool definitions, thinking blocks, tool
-arguments, image/binary blocks and raw router configuration.
+arguments, image/binary blocks and raw router configuration. Native local shell
+(`!`) commands and their results, and Router command readouts, are also omitted
+when Pi identifies them in the active branch. This does not change what Pi sends
+to the generation model.
 
 Before clipping classifier excerpts, the router masks common credential
 patterns, including authorization headers, key/value assignments, recognizable
-tokens, URL credentials and private-key blocks (including split blocks).
+tokens, URL credentials, common curl user/password arguments, kubeconfig client
+credentials and private-key blocks (including split blocks).
 It filters current text, dialogue, goal anchors and permitted success or error
 tool text. It checks the final request against the 28,000 estimated token limit
 and any smaller known classifier window, including typed metadata. The request

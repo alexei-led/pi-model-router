@@ -40,6 +40,19 @@ export const maskClassifierText = (
     joinedBlocks || !/\w/.test(source.charAt(offset - 1)) ? mask(value) : value;
   return (
     maskPrivateKeys(text, boundary)
+      // Common local command and kubeconfig credential shapes (not a shell/YAML parser).
+      .replace(
+        /\bcurl\b[^\r\n]{0,300}?[ \t](?:-u[ \t]+|--user(?:[ \t]+|=))(?:"[^"\r\n]*:[^"\r\n]*"|'[^'\r\n]*:[^'\r\n]*'|[^\s"':]+:[^\s"']+)/gi,
+        mask,
+      )
+      .replace(
+        /\bclient-(?:key|certificate)-data["']?[ \t]*:(?:[ \t]*[|>][+-]?)?(?:[ \t]*\r?\n[ \t]+[a-z0-9+/_=-]+[ \t]*(?=\r?$))+/gim,
+        mask,
+      )
+      .replace(
+        /\bclient-(?:key|certificate)-data["']?[ \t]*:[ \t]*(?:"[^"\r\n]*"|'[^'\r\n]*'|[a-z0-9+/_=-]+)/gi,
+        mask,
+      )
       .replace(/(?:bearer|basic)\s+[^\s"'`,;]+/gi, maskToken)
       // Includes quoted JSON keys, env prefixes, nested config and HTTP headers.
       .replace(

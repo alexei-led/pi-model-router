@@ -258,6 +258,7 @@ export const shortReason = (snapshot: RouterUISnapshot): string => {
   if (snapshot.costRecovery) return '↑ cost recovery';
   if (snapshot.reason === 'escalation') return '↑ tool errors';
   const engine = snapshot.runtime?.lastEngine?.result;
+  if (engine?.reason === 'intercom-cost') return '= kept warm';
   if (engine?.servedId && engine.proposedId !== engine.servedId)
     return `… held: ${engine.reason}`;
   const switchCost = snapshot.switchCost;

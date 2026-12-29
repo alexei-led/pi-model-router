@@ -799,6 +799,15 @@ $0.150–$1.350 and switching costs $0.195. The conservative difference is
   does not apply that short scenario; `apply` does. This is a catalog scenario, not a prediction
   of task length, cache retention or actual savings.
 
+### Price notice on a manual model change
+
+In the TUI, choosing or cycling to a physical model can show one catalog
+estimate when the same context would cost at least $0.10 more and at least
+25% more on cold input. The line shows the first cold input cost and a
+same-size read-to-miss range for later requests. It excludes output, plan
+charges and cache-hit guarantees. The notice needs a known context size and
+comparable prices; it does not block the switch.
+
 ### Declare cache assumptions
 
 Set `models.<alias>.cache` only for an exact backend you understand. This
@@ -825,9 +834,13 @@ reusable; unknown lifetime alone gives no first-request reuse. For known
 cache modes that allow reads, later requests assume full reuse without a
 learned rate. These are scenarios, not provider cache inspection.
 
+When Pi requests one-hour Anthropic caching, projected writes use Pi's
+one-hour tariff. Measured costs use Pi's reported token buckets; the
+projection is not evidence that the backend accepted that lifetime.
+
 **Table compatibility:** Without a cache declaration on either model, explicit
-`returnRule` or disabled Pi retention, the Table review check retains the
-cold-first estimate. It prices staying and later requests using the previous
+`returnRule`, or disabled or supported one-hour Pi retention, the Table review
+check retains the cold-first estimate. It prices staying and later requests using the previous
 read-plus-write share (all reads if absent). Same-model effort changes marked
 `shared` have no rebuild premium; unknown sharing does not block them. Missing
 prices do not block this cost check. Strong relevant advice can override it.

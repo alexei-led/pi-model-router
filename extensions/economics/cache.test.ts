@@ -82,7 +82,7 @@ describe('cachePolicy and scope', () => {
     expect(cachePolicy({ ...base, retention: 'none' })).toEqual({
       mode: 'disabled',
     });
-    expect(cachePolicy({ model: model(), thinking: 'low' })).toMatchObject({
+    expect(cachePolicy({ model: model() })).toMatchObject({
       mode: 'unknown',
       lifetimeMs: undefined,
     });

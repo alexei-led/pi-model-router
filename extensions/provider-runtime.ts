@@ -12,7 +12,13 @@ import {
   type UserMessage,
 } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { notificationMessageIndices, promptControlUser } from './context';
+import {
+  classifierEvidence,
+  localOutputMessageIndices,
+  notificationMessageIndices,
+  promptControlUser,
+  unmarkedIntercomTurn,
+} from './context';
 import type { EffortClaim } from './effort-queue';
 import { modeForProfile } from './modes';
 import type { ProviderHolds } from './provider-failover';
@@ -180,11 +186,11 @@ const prepareStreamRequest = async (
     entries,
     profile.notificationTypes,
   );
+  const localOutput = new Set(localOutputMessageIndices(context, entries));
+  const ignored = new Set([...notifications, ...localOutput]);
   const routingContext = {
     ...context,
-    messages: context.messages.filter(
-      (_message, index) => !notifications.includes(index),
-    ),
+    messages: context.messages.filter((_message, index) => !ignored.has(index)),
   };
   const branch = branchIds(entries);
   const owner = extensionContext?.sessionManager.getSessionId?.();
@@ -246,12 +252,14 @@ const prepareStreamRequest = async (
     getCurrentConfig: () => state.currentConfig,
     isNativeRequestCurrent,
     context,
-    notificationIndices: notifications,
+    notificationIndices: [...ignored],
+    classifierEvidence: classifierEvidence(context, notifications, localOutput),
+    unmarkedIntercom: unmarkedIntercomTurn(context, entries, ignored),
     getControlUser: () =>
       promptControlUser(
         context,
         state.lastExtensionContext?.sessionManager.getBranch() ?? entries,
-        notifications,
+        [...ignored],
       ),
     registry,
     identity,
@@ -267,7 +275,12 @@ const prepareStreamRequest = async (
         }
       : {}),
     getCurrentEngine: () => state.engineOverride ?? profile.engine ?? 'table',
-    cacheRetention: options?.cacheRetention,
+    cacheRetention:
+      options?.cacheRetention ??
+      ((options?.env?.PI_CACHE_RETENTION || process.env.PI_CACHE_RETENTION) ===
+      'long'
+        ? 'long'
+        : undefined),
     holds: input.holds,
     accumulatedCost: state.accumulatedCost,
     lastDecision: state.lastDecision,

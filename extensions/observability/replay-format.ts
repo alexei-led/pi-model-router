@@ -140,6 +140,8 @@ const isCandidate = fields<EngineCandidate>({
   horizonDeltaUsd: optional(
     range(-Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
   ),
+  intercomInputUsd: price,
+  intercomConfidence: probability,
   shortDeltaUsd: optional(
     range(-Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
   ),
@@ -167,6 +169,12 @@ const input = fields<Capture['input']>({
   tableId: id,
   continuing: flag,
   incumbentId: optional(id),
+  intercomCache: optional(
+    fields<NonNullable<EngineInput['intercomCache']>>({
+      referenceId: id,
+      limitUsd: range(0, Number.MAX_SAFE_INTEGER),
+    }),
+  ),
   dwellRequests: integer(0, Number.MAX_SAFE_INTEGER),
   coldCreditCapUsd: cap,
   policy: optional(capturePolicy),

@@ -1,9 +1,11 @@
 import type { Billing, CachePolicy, RouterSwitchPolicy } from '../types';
 import {
+  type CachePricingTarget,
   type CacheReuse,
   type CacheTarget,
   cachePolicy,
   cacheScope,
+  usesOneHourWrites,
 } from './cache';
 import { isCost, isCount, requestPrice } from './tariff';
 
@@ -36,6 +38,25 @@ export interface HorizonPrice {
   lowerUsd: number;
   upperUsd: number;
 }
+
+/** Catalog input-only quote with a caller-selected amount of modeled reuse. */
+export const priceInputAtReads = (
+  candidate: CachePricingTarget,
+  prompt: number,
+  reads: number,
+): number | undefined => {
+  const { mode } = cachePolicy(candidate);
+  const prefix = mode === 'disabled' ? 0 : prompt;
+  return requestPrice(
+    candidate.model,
+    prompt,
+    0,
+    mode,
+    prefix,
+    Math.min(reads, prefix),
+    usesOneHourWrites(candidate),
+  );
+};
 
 const positive = (scale: number | undefined): scale is number =>
   isCost(scale) && scale > 0;
@@ -74,8 +95,9 @@ export const priceHorizon = (
   const laterRate = reuse?.laterHitRate ?? 1;
   if (!isCount(reads) || !isCost(laterRate) || laterRate > 1) return undefined;
   const readTokens = Math.min(prefix, reads);
+  const oneHourWrites = usesOneHourWrites(candidate);
   const price = (read: number) =>
-    requestPrice(model, prompt, output, mode, prefix, read);
+    requestPrice(model, prompt, output, mode, prefix, read, oneHourWrites);
   const coldUsd = price(0);
   const warm = price(prefix);
   if (coldUsd === undefined || warm === undefined) return undefined;
@@ -147,6 +169,7 @@ const returnPenalty = (
     stay.mode,
     Math.min(prompt, workload.prefixTokens ?? prompt),
     Math.max(0, stay.readTokens - loss),
+    usesOneHourWrites(current),
   );
   return returning === undefined
     ? undefined

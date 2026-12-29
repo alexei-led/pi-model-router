@@ -13,6 +13,9 @@ The file contains closed numeric, boolean and enum facts, not raw configuration,
 captures, but replays them through the current selector: `matchesRecorded` can
 change when routing behavior changes. New captures with model ordinals and
 short-scenario facts require the 0.27 reader; older readers reject those fields.
+A capture with an intercom cost reference requires a reader that understands
+its reference ID, input estimates and cost limit. These facts describe the
+priced decision; no sender metadata or message text is in the replay.
 
 Both columns call `selectEngineRoute` independently for each step. A hold preserves the incumbent despite a proposal. Missing `servedId` means no permitted choice, not a hold. `unknown` flags missing evidence and counts routes (including the optional fallback reference) missing ratings, billing or price inputs; zero is not a missing price. The optional JSON object overrides only `engine`, `mode`, `coldCreditCapUsd` and movement `policy` (`stability`, `minDwellRequests`, `upgradeVotes`, `downgradeVotes`, `downgradeMass`, `strongAdviceConfidence`). Other keys fail validation.
 
