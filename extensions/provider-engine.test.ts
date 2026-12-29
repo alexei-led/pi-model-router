@@ -1053,6 +1053,48 @@ describe('successful native evidence', () => {
       expect(s.route('primary').cache?.condition).toBe('cold');
   });
 
+  it.each([false, true])(
+    'lets an equal-rated polling target move without a checkpoint only when it pays back (expired: %s)',
+    async (expired) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const s = fixture();
+      s.profile.switchPolicy = { minDwellRequests: 0, horizonRequests: 1 };
+      required(s.modelsByName.small).capability = { low: 3 };
+      const small = required(s.models.find((target) => target.id === 'small'));
+      small.contextWindow = 8_192;
+      small.cost = { input: 2, output: 4, cacheRead: 0.2, cacheWrite: 2.5 };
+      const usage = {
+        ...message().usage,
+        input: 0,
+        cacheRead: 3_000,
+        output: 0,
+        totalTokens: 3_000,
+      };
+      s.delegate.mockReturnValueOnce(
+        events({
+          type: 'done',
+          reason: 'stop',
+          message: message({ model: 'deep', usage }),
+        }),
+      );
+      s.answer.tier = 'high';
+      expect((await s.turn('maxthink Poll the fixture')).model).toBe('deep');
+      expect(s.delegate.mock.calls[0]?.[0].id).toBe('deep');
+      vi.setSystemTime(Date.now() + (expired ? 900_000 : 100));
+      s.answer.tier = 'low';
+      const result = await s.turn('Check again');
+      expect(s.route('deep').cache?.condition).toBe(
+        expired ? 'expired' : 'recent',
+      );
+      expect(s.decision().classification).toMatchObject({
+        outcome: 'selected',
+      });
+      expect(s.snapshot().input.advice?.semanticProgress).toBe(false);
+      expect(result.model).toBe(expired ? 'small' : 'deep');
+      expect(replayDecision(s.decision()).step.matchesRecorded).toBe(true);
+    },
+  );
+
   it('uses retention and public promptCache expiry, and resets after mismatched generation', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const s = fixture();
