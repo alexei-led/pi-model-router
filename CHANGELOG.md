@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.29.0] - 2026-12-29
+
+### Summary
+
+Open a compact Quick panel for everyday routing controls in Pi.
+
+### Changes
+
+- Run `/router` to see the actual route, queued changes, context size, catalog generation cost and recent observed model switches.
+- Use **P** for profile, **M** for mode, **I** for pin and **E** for one-shot effort. Mode and pin apply at the next user turn. **U** opens Usage; **D** opens detailed routing observations.
+- The default strip uses one line. `/router widget` still switches to a compact footer status. Text status is shorter and command help groups common controls.
+
+### Upgrade
+
+Restart Pi or run `/reload`. No configuration migration is required. If you used bare `/router` to open the detailed inspector, use `/router details` instead. The Routes, Classifier, Usage and Settings commands still open their detailed views and retain session editing where applicable.
+
+[Full changelog](https://github.com/alexei-led/pi-model-router/compare/v0.28.1...v0.29.0)
+
 ## [0.28.1] - 2026-12-29
 
 ### Summary

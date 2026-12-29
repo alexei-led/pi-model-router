@@ -249,7 +249,7 @@ The router now restores the **balanced high cell** after the existing failure tr
 Recovery requires a validated same-turn native continuation on a cost-transformed high route.
 It uses only the current prevalidated matrix. It adds no fallback model or retry.
 Recovery arms only when a balanced high plan is eligible. Otherwise, the eligible cost incumbent remains.
-The logical mode remains `cost`. The strip reports **Cost recovery · balanced high route**.
+The logical mode remains `cost`. The strip marks **↑ cost recovery**; the detailed Now view explains the balanced high route.
 Following tool requests can reuse that immutable recovery plan. Fresh eligible reviews can still change activity.
 
 The recovery lasts through the failing turn and the cost mode's configured `escalationHoldTurns` further user turns.

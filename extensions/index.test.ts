@@ -1160,7 +1160,7 @@ describe('index.ts (orchestrator)', () => {
         },
       );
       Object.assign(s.ctx.ui, { custom });
-      await s.run('');
+      await s.run('details');
       expect(custom).toHaveBeenCalledOnce();
       expect(mockPi.appendEntry.mock.calls).toHaveLength(before);
     };

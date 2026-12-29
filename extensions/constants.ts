@@ -4,6 +4,7 @@
  */
 export const ROUTER_COMMANDS = [
   { name: 'status', args: '', desc: 'Short text status' },
+  { name: 'details', args: '', desc: 'Route and engine inspector' },
   { name: 'routes', args: '', desc: 'Configured routes and per-cell editor' },
   {
     name: 'classifier',
