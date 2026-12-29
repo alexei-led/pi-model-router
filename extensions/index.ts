@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
-import type { UserMessage } from '@earendil-works/pi-ai';
+import type { Api, Model, UserMessage } from '@earendil-works/pi-ai';
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -11,6 +11,7 @@ import { registerCommands } from './commands';
 import { loadRouterConfig, profileNames, resolveProfileName } from './config';
 import { MAX_DEBUG_HISTORY } from './constants';
 import { createEffortQueue } from './effort-queue';
+import { modelMetadata } from './model-metadata';
 import { aggregateDecisions } from './observability/stats';
 import { registerRouterProvider } from './provider';
 import type { ProviderHolds } from './provider-failover';
@@ -36,7 +37,11 @@ import type {
 } from './types';
 import { ROUTER_TIERS } from './types';
 import { openRouterInspector, updateRouterUIStrip } from './ui';
-import { thinkingSet, thinkingUnchanged } from './ui/notices';
+import {
+  manualModelCostNotice,
+  thinkingSet,
+  thinkingUnchanged,
+} from './ui/notices';
 import { ROUTER_OUTPUT_ENTRY, renderRouterOutput } from './ui/output';
 import { createRouterUIRuntime } from './ui/runtime';
 
@@ -44,6 +49,45 @@ const hasExplicitCliModel = () =>
   process.argv
     .slice(2)
     .some((arg) => arg === '--model' || arg.startsWith('--model='));
+
+/** Resolve a logical router selection only through a matching completed branch reply. */
+const previousPhysicalModel = (
+  ctx: ExtensionContext,
+  model: Model<Api> | undefined,
+  decision: RoutingDecision | undefined,
+): Model<Api> | undefined => {
+  if (model?.provider !== 'router') return model;
+  if (
+    decision?.profile !== model.id ||
+    !decision.generation ||
+    decision.isGenerationFailed ||
+    decision.generation.modelMismatch
+  )
+    return;
+  const entry = ctx.sessionManager
+    .getBranch()
+    .findLast(
+      (entry) =>
+        entry.type === 'message' && entry.message?.role === 'assistant',
+    );
+  if (
+    entry?.type !== 'message' ||
+    entry.message.role !== 'assistant' ||
+    entry.message.stopReason === 'error' ||
+    entry.message.stopReason === 'aborted' ||
+    entry.message.provider !== decision.targetProvider ||
+    entry.message.model !== decision.targetModelId
+  )
+    return;
+  const actual = ctx.modelRegistry.find(
+    decision.targetProvider,
+    decision.targetModelId,
+  );
+  return actual?.provider === decision.targetProvider &&
+    actual.id === decision.targetModelId
+    ? actual
+    : undefined;
+};
 
 const routerExtension = (pi: ExtensionAPI) => {
   let ownerSessionId: string | undefined;
@@ -872,6 +916,33 @@ const routerExtension = (pi: ExtensionAPI) => {
       runtimeState.routerEnabled = false;
       lastNonRouterModel = `${event.model.provider}/${event.model.id}`;
       ctx.ui.setHiddenThinkingLabel?.();
+      if (
+        ctx.mode === 'tui' &&
+        (event.source === 'set' || event.source === 'cycle')
+      ) {
+        const previous = previousPhysicalModel(
+          ctx,
+          event.previousModel,
+          lastDecision,
+        );
+        if (previous) {
+          const target = (model: Model<Api>) => ({
+            model,
+            cache: modelMetadata(currentConfig, `${model.provider}/${model.id}`)
+              ?.cache,
+            retention:
+              process.env.PI_CACHE_RETENTION === 'long'
+                ? ('long' as const)
+                : undefined,
+          });
+          const notice = manualModelCostNotice(
+            target(previous),
+            target(event.model),
+            ctx.getContextUsage?.()?.tokens,
+          );
+          if (notice) ctx.ui.notify(notice, 'warning');
+        }
+      }
     }
     persistState();
     actions.updateStatus(ctx);

@@ -799,6 +799,15 @@ $0.150–$1.350 and switching costs $0.195. The conservative difference is
   does not apply that short scenario; `apply` does. This is a catalog scenario, not a prediction
   of task length, cache retention or actual savings.
 
+### Price notice on a manual model change
+
+In the TUI, choosing or cycling to a physical model can show one catalog
+estimate when the same context would cost at least $0.10 more and at least
+25% more on cold input. The line shows the first cold input cost and a
+same-size read-to-miss range for later requests. It excludes output, plan
+charges and cache-hit guarantees. The notice needs a known context size and
+comparable prices; it does not block the switch.
+
 ### Declare cache assumptions
 
 Set `models.<alias>.cache` only for an exact backend you understand. This

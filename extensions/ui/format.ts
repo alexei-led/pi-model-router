@@ -110,6 +110,13 @@ export const latency = (ms: number): string =>
 /** Whole percent of a 0–1 share: `13%`. */
 export const percent = (share: number): string => `${Math.round(share * 100)}%`;
 
+const compact = new Intl.NumberFormat('en-US', {
+  notation: 'compact',
+  maximumFractionDigits: 1,
+});
+
+export const compactCount = (value: number): string => compact.format(value);
+
 /** 24-hour `HH:MM:SS`, the same on every machine. */
 export const clock = (timestampMs: number): string =>
   new Date(timestampMs).toLocaleTimeString('en-GB', { hour12: false });

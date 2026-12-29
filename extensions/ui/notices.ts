@@ -1,5 +1,8 @@
+import type { CachePricingTarget } from '../economics/cache';
+import { priceInputAtReads } from '../economics/horizon';
+import { isCount } from '../economics/tariff';
 import type { PromptControl, RouterTier, RoutingDecision } from '../types';
-import { decisionLabel, TIER_DISPLAY_ORDER } from './format';
+import { compactCount, decisionLabel, TIER_DISPLAY_ORDER, usd } from './format';
 
 export const thinkingUnchanged = (level: string): string =>
   `Router thinking unchanged: '${level}' leaves no eligible route.`;
@@ -60,6 +63,35 @@ export const modelChangeNotice = (
   )
     return undefined;
   return `Model changed: ${decisionLabel(previous)} → ${decisionLabel(next)} · ${decisionReason(next, previous)}`;
+};
+
+/** Informational only: price the same measured context, not a request or a bill. */
+export const manualModelCostNotice = (
+  previous: CachePricingTarget,
+  selected: CachePricingTarget,
+  tokens: number | null | undefined,
+): string | undefined => {
+  if (!tokens || !isCount(tokens) || tokens > selected.model.contextWindow)
+    return;
+  if (
+    previous.model.provider === selected.model.provider &&
+    previous.model.id === selected.model.id
+  )
+    return;
+  const priorCold = priceInputAtReads(previous, tokens, 0);
+  const cold = priceInputAtReads(selected, tokens, 0);
+  if (
+    priorCold === undefined ||
+    cold === undefined ||
+    cold - priorCold < 0.1 ||
+    cold < 1.25 * priorCold
+  )
+    return;
+  const warm = priceInputAtReads(selected, tokens, tokens);
+  const low = warm === undefined ? undefined : Math.min(cold, warm);
+  const high = warm === undefined ? undefined : Math.max(cold, warm);
+  const next = low === high ? usd(low) : `${usd(low)}–${usd(high)}`;
+  return `Cost ↑ · ${compactCount(tokens)} input · cold ${usd(cold)} · next ${next} · catalog`;
 };
 
 export const PROMPT_CONTROL_LABELS = {

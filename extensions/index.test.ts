@@ -2634,6 +2634,65 @@ describe('index.ts (orchestrator)', () => {
   });
 
   describe('model_select event', () => {
+    it.each([
+      [272_000, 'set', false],
+      [272_001, 'set', true],
+      [272_001, 'cycle', true],
+      [272_001, 'restore', false],
+      [null, 'set', false],
+    ] as const)(
+      'only shows a measured tiered catalog estimate for a material increase (%s, %s)',
+      async (tokens, source, warned) => {
+        routerExtension(mockPi);
+        const ctx = {
+          ...buildMockCtx(),
+          getContextUsage: () => ({
+            tokens,
+            contextWindow: 1_000_000,
+            percent: null,
+          }),
+        };
+        for (const handler of handlersFor('session_start'))
+          await handler({}, ctx);
+        ctx.ui.notify.mockClear();
+        const base = { input: 1, output: 4, cacheRead: 0.1, cacheWrite: 0 };
+        const previous = model('standard', {
+          contextWindow: 1_000_000,
+          cost: base,
+        });
+        const next = model('large', {
+          contextWindow: 1_000_000,
+          cost: {
+            ...base,
+            tiers: [
+              {
+                ...base,
+                input: 2,
+                cacheRead: 0.2,
+                inputTokensAbove: 272_000,
+              },
+            ],
+          },
+        });
+        for (const handler of handlersFor('model_select'))
+          await handler({ model: next, previousModel: previous, source }, ctx);
+        const warnings = ctx.ui.notify.mock.calls.filter(([text]) =>
+          String(text).startsWith('Cost ↑'),
+        );
+        expect(warnings).toEqual(
+          warned
+            ? [
+                [
+                  'Cost ↑ · 272K input · cold $0.54 · next $0.05–$0.54 · catalog',
+                  'warning',
+                ],
+              ]
+            : [],
+        );
+        expect(ctx.ui.setHiddenThinkingLabel).toHaveBeenCalled();
+      },
+    );
+
     it('set routerEnabled=false, record lastNonRouterModel, and call setHiddenThinkingLabel for non-router model', async () => {
       routerExtension(mockPi);
 
