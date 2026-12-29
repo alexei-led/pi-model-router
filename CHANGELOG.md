@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.28.1] - 2026-12-29
+
+### Summary
+
+Protect classifier input and reduce avoidable cache rebuilds.
+
+### Changes
+
+- Keep native local shell commands, their output, and Router command readouts out of classifier requests. Mask common curl and kubeconfig credential formats before clipping. Generation input is unchanged.
+- Keep an eligible warm route when an unmarked intercom message proposes a costly switch without strong advice. The message can still start a new task. Explicit steering and notification intent keep their existing behavior.
+- Use the one-hour Anthropic tariff in catalog estimates when Pi requests supported one-hour cache writes. Measured usage already uses Pi's reported token buckets.
+- Show a catalog input estimate when a manual model pick would materially raise the price of the current context. The notice does not block the switch.
+
+### Upgrade
+
+Restart Pi or run `/reload` after updating. No configuration migration is required.
+
+[Full changelog](https://github.com/alexei-led/pi-model-router/compare/v0.28.0...v0.28.1)
+
 ## [0.28.0] - 2026-12-26
 
 ### Summary
