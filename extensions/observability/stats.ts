@@ -153,6 +153,7 @@ const movementHeld = (reason: DecisionObservation['shadowReason']) =>
   reason === 'dwell' ||
   reason === 'mass' ||
   reason === 'progress' ||
+  reason === 'intercom-cost' ||
   reason === 'payback';
 
 const comparable = ({ decision }: Row) =>

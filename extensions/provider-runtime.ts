@@ -17,6 +17,7 @@ import {
   localOutputMessageIndices,
   notificationMessageIndices,
   promptControlUser,
+  unmarkedIntercomTurn,
 } from './context';
 import type { EffortClaim } from './effort-queue';
 import { modeForProfile } from './modes';
@@ -253,6 +254,7 @@ const prepareStreamRequest = async (
     context,
     notificationIndices: [...ignored],
     classifierEvidence: classifierEvidence(context, notifications, localOutput),
+    unmarkedIntercom: unmarkedIntercomTurn(context, entries, ignored),
     getControlUser: () =>
       promptControlUser(
         context,

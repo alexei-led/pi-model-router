@@ -1,5 +1,5 @@
 import type { CacheRetention, Context } from '@earendil-works/pi-ai';
-import { SessionManager } from '@earendil-works/pi-coding-agent';
+import { convertToLlm, SessionManager } from '@earendil-works/pi-coding-agent';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizeConfig } from './config';
 import { selectEngineRoute } from './engine/selection';
@@ -314,6 +314,106 @@ describe('profile engine binding', () => {
     expect((await s.turn()).stopReason).toBe('aborted');
     expect(s.delegate).toHaveBeenCalledTimes(3);
   });
+});
+
+describe('unmarked intercom cache gate', () => {
+  it.each([
+    ['table', 'weak', true],
+    ['auto', 'weak', true],
+    ['shadow', 'weak', true],
+    ['table', 'no-advice', true],
+    ['table', 'strong', false],
+    ['auto', 'strong', false],
+    ['table', 'steering', false],
+    ['table', 'typed', false],
+    ['table', 'ambiguous', false],
+    ['auto', 'expired', false],
+    ['auto', 'removed', false],
+  ] as const)(
+    'uses the warm prior model in %s for %s only if allowed',
+    async (engine, kind, held) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const s = fixture(engine);
+      const manager = SessionManager.inMemory();
+      s.state.lastExtensionContext = {
+        ...required(s.state.lastExtensionContext),
+        sessionManager: manager,
+      };
+      const prior = required(s.models.find((target) => target.id === 'small'));
+      prior.contextWindow = 8_192;
+      const input = () => ({
+        messages: convertToLlm(manager.buildSessionContext().messages),
+      });
+      const usage = {
+        ...message().usage,
+        input: 500,
+        output: 0,
+        cacheRead: 2_500,
+        totalTokens: 3_000,
+      };
+      manager.appendMessage({
+        role: 'user',
+        content: 'Synthetic original assignment',
+        timestamp: Date.now(),
+      });
+      s.answer.tier = 'low';
+      s.delegate.mockReturnValueOnce(
+        events({
+          type: 'done',
+          reason: 'stop',
+          message: message({ model: 'small', usage }),
+        }),
+      );
+      const first = (await consume(s.stream(input()))).result;
+      expect(s.delegate.mock.calls[0]?.[0].id).toBe('small');
+      manager.appendMessage(first);
+      vi.setSystemTime(Date.now() + (kind === 'expired' ? 900_000 : 50));
+      const next = 'Synthetic new assignment';
+      if (kind === 'typed' || kind === 'ambiguous')
+        manager.appendMessage({
+          role: 'user',
+          content: next,
+          timestamp: Date.now(),
+        });
+      if (kind !== 'typed')
+        manager.appendCustomMessageEntry(
+          'intercom_message',
+          next,
+          true,
+          kind === 'steering' ? { router: { intent: 'steering' } } : undefined,
+        );
+      if (kind === 'removed') prior.input = ['image'];
+      s.answer.tier = 'high';
+      s.answer.confidence = kind === 'strong' ? 0.99 : 0.8;
+      if (kind === 'no-advice') {
+        const classify = required(s.classify.getMockImplementation());
+        s.classify.mockImplementationOnce(async (...args) => ({
+          ...(await classify(...args)),
+          answers: {},
+        }));
+      }
+
+      await consume(s.stream(input()));
+      const expected = held ? 'small' : 'deep';
+      expect(s.delegate.mock.calls[1]?.[0].id).toBe(expected);
+      const { input: facts, result } = s.snapshot();
+      expect(result.reason === 'intercom-cost').toBe(held);
+      expect(facts.continuing).toBe(false);
+      expect(facts.incumbentId).toBeUndefined();
+      expect(facts.dwellRequests).toBe(0);
+      const replay = replayDecision(s.decision());
+      expect(replay.step.matchesRecorded).toBe(true);
+      const baseline = selectEngineRoute({
+        ...replay.input,
+        intercomCache: undefined,
+        scope: 'test',
+        votes: undefined,
+      });
+      expect(baseline.servedId).toBe(replay.step.baseline.proposedId);
+      expect(baseline.servedId !== replay.step.baseline.servedId).toBe(held);
+      expect(s.classify).toHaveBeenCalledTimes(2);
+    },
+  );
 });
 
 describe('successful native evidence', () => {

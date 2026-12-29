@@ -1,5 +1,6 @@
 import type { Billing, CachePolicy, RouterSwitchPolicy } from '../types';
 import {
+  type CachePricingTarget,
   type CacheReuse,
   type CacheTarget,
   cachePolicy,
@@ -37,6 +38,25 @@ export interface HorizonPrice {
   lowerUsd: number;
   upperUsd: number;
 }
+
+/** Catalog input-only quote with a caller-selected amount of modeled reuse. */
+export const priceInputAtReads = (
+  candidate: CachePricingTarget,
+  prompt: number,
+  reads: number,
+): number | undefined => {
+  const { mode } = cachePolicy(candidate);
+  const prefix = mode === 'disabled' ? 0 : prompt;
+  return requestPrice(
+    candidate.model,
+    prompt,
+    0,
+    mode,
+    prefix,
+    Math.min(reads, prefix),
+    usesOneHourWrites(candidate),
+  );
+};
 
 const positive = (scale: number | undefined): scale is number =>
   isCost(scale) && scale > 0;

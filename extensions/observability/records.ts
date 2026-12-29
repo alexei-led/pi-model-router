@@ -27,6 +27,7 @@ const reasons = [
   'mass',
   'payback',
   'progress',
+  'intercom-cost',
   'activity',
   'quota-held',
   'excluded',

@@ -32,6 +32,10 @@ export interface EngineCandidate {
   horizonDeltaUsd?: number | undefined;
   /** One-request switch minus stay with a supported cache return cost. */
   shortDeltaUsd?: number | undefined;
+  /** First-request input catalog scenario for an unmarked intercom turn. */
+  intercomInputUsd?: number | undefined;
+  /** Confidence in the tier/goal changes relevant to this cell, if asked. */
+  intercomConfidence?: number | undefined;
 }
 
 export type AutoRestriction =

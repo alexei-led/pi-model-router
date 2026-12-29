@@ -462,8 +462,13 @@ The router uses native branch metadata, never message wording:
 
 Type names match literally: `intercom_message` is not a regex or a prompt-text
 pattern. Text such as `**From a peer**` alone never suppresses a new user goal.
-Without configuration, unmarked intercom messages still act as steering. Project
-files cannot set notification types.
+Unmarked intercom messages still get initial advice as potential new tasks.
+If the prior physical route is still eligible and has evidence of reusable cache,
+Table and Auto can keep it when the proposed first input would cost more than
+the switch policy allows. Strong advice can move it. This price comparison
+does not keep the old task or its votes, hide the new message, or override a
+pin, explicit control, or safeguard. To bypass it for an assignment, send
+explicit `steering` intent. Project files cannot set notification types.
 
 Recognition requires matching content and timestamp on the current native
 branch. Missing or ambiguous provenance retains steering behavior. Notification

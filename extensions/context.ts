@@ -162,17 +162,23 @@ export const promptControlUser = (
     : undefined;
 };
 
+const declaredRouterIntent = (
+  entry: Extract<SessionEntry, { type: 'custom_message' }>,
+) => {
+  const details: unknown = entry.details;
+  return isObjectRecord(details) &&
+    isObjectRecord(details.router) &&
+    'intent' in details.router
+    ? details.router
+    : undefined;
+};
+
 const isNotification = (
   entry: Extract<SessionEntry, { type: 'custom_message' }>,
   notificationTypes: readonly string[],
 ): boolean => {
-  const details: unknown = entry.details;
-  if (
-    isObjectRecord(details) &&
-    isObjectRecord(details.router) &&
-    'intent' in details.router
-  )
-    return details.router.intent === 'notification';
+  const declared = declaredRouterIntent(entry);
+  if (declared) return declared.intent === 'notification';
   // Exact completion types resume the parent's task; unknown custom types remain steering.
   return (
     entry.customType === 'subagent-notify' ||
@@ -209,6 +215,43 @@ export const notificationMessageIndices = (
       ? [index]
       : [],
   );
+};
+
+/** Only an exact, unambiguous native intercom entry can use the cache gate. */
+export const unmarkedIntercomTurn = (
+  context: Context,
+  branch: readonly SessionEntry[],
+  ignored: ReadonlySet<number>,
+): boolean => {
+  const index = context.messages.findLastIndex(
+    (message, position) => message.role === 'user' && !ignored.has(position),
+  );
+  const tail = context.messages[index];
+  if (tail?.role !== 'user') return false;
+  const key = userMessageKey(tail.timestamp, tail.content);
+  let match = false;
+  for (const entry of branch) {
+    const native =
+      entry.type === 'custom_message'
+        ? { timestamp: Date.parse(entry.timestamp), content: entry.content }
+        : entry.type === 'message' && entry.message?.role === 'user'
+          ? entry.message
+          : undefined;
+    if (
+      native?.timestamp !== tail.timestamp ||
+      userMessageKey(native.timestamp, native.content) !== key
+    )
+      continue;
+    if (
+      match ||
+      entry.type !== 'custom_message' ||
+      entry.customType !== 'intercom_message' ||
+      declaredRouterIntent(entry)
+    )
+      return false;
+    match = true;
+  }
+  return match;
 };
 
 /** Local commands produce native entries but Pi projects them as user text. */

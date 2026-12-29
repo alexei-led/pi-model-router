@@ -128,6 +128,7 @@ interface RequestRouteInput {
   isNativeRequestCurrent?: (scope?: RequestScope) => boolean;
   context: Context;
   notificationIndices?: readonly number[] | undefined;
+  unmarkedIntercom?: boolean;
   classifierEvidence?:
     | Pick<ClassifierRequest, 'context' | 'notificationIndices'>
     | undefined;
@@ -1638,8 +1639,12 @@ export const prepareRouterRequest = async (
     economics,
     ticket,
     continuing: !!continuing,
+    unmarkedIntercom:
+      !!input.unmarkedIntercom &&
+      !toolContinuation &&
+      ticket.incumbent?.turn === input.identity.previousTurn,
     decisionFor: (plan, pair) =>
-      decisionForPlan(input, plan, 'classifier', pair),
+      decisionForPlan(input, plan, advised.decision.reasonCode, pair),
     progressAllowed: progressAllowed(input),
     bypass: engineBypass(
       input,

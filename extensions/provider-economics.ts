@@ -10,6 +10,7 @@ import { parseCanonicalModelRef } from './domain';
 import {
   type PriceCandidate,
   priceHorizon,
+  priceInputAtReads,
   priceShortSwitchDelta,
   priceSwitch,
 } from './economics/horizon';
@@ -144,6 +145,7 @@ export const createRequestEconomics = (input: RequestFacts) => {
       live?: Model<Api> | undefined;
       compare?: boolean | undefined;
       shortWork?: boolean | undefined;
+      intercom?: boolean | undefined;
     },
   ) => {
     const model = options?.live ?? findPair(pair);
@@ -219,6 +221,14 @@ export const createRequestEconomics = (input: RequestFacts) => {
       horizonDeltaUsd:
         comparison && comparison.appliedSwitchUsd - comparison.stay.lowerUsd,
       shortDeltaUsd,
+      intercomInputUsd:
+        options?.intercom && physical
+          ? priceInputAtReads(
+              proposed,
+              contextTokens,
+              proposed.reuse.readTokens,
+            )
+          : undefined,
       score: rating?.score,
     };
     return { price, comparison, rating, facts, proposed };

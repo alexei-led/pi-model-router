@@ -15,7 +15,12 @@ export interface CacheTarget {
   retention?: CacheRetention | undefined;
 }
 
-export const cachePolicy = (target: CacheTarget): CachePolicy => {
+export type CachePricingTarget = Pick<
+  CacheTarget,
+  'model' | 'cache' | 'retention'
+>;
+
+export const cachePolicy = (target: CachePricingTarget): CachePolicy => {
   const { cache, retention = 'short', model } = target;
   if (retention === 'none' || cache?.mode === 'disabled')
     return { mode: 'disabled' };
@@ -33,7 +38,10 @@ export const cachePolicy = (target: CacheTarget): CachePolicy => {
 };
 
 /** Match Pi's Anthropic request option, not lifetimes inferred from a model ID. */
-export const usesOneHourWrites = ({ model, retention }: CacheTarget): boolean =>
+export const usesOneHourWrites = ({
+  model,
+  retention,
+}: CachePricingTarget): boolean =>
   retention === 'long' &&
   model.api === 'anthropic-messages' &&
   (!model.compat ||
