@@ -92,16 +92,23 @@ export const requestPrice = (
   mode: CachePolicy['mode'],
   prefix: number,
   cacheRead: number,
+  oneHourWrites = false,
 ): number | undefined => {
   const rates = tariff(model, prompt);
   if (!rates) return undefined;
   const writes =
     mode === 'explicit' ||
-    (mode === 'unknown' && rates.cacheWrite > rates.input);
+    (mode === 'unknown' && (oneHourWrites || rates.cacheWrite > rates.input));
   const cacheWrite = writes ? prefix - cacheRead : 0;
   return priceTokens(
     model,
-    { input: prompt - cacheRead - cacheWrite, cacheWrite, cacheRead, output },
+    {
+      input: prompt - cacheRead - cacheWrite,
+      cacheWrite,
+      cacheWrite1h: oneHourWrites ? cacheWrite : 0,
+      cacheRead,
+      output,
+    },
     mode,
   );
 };

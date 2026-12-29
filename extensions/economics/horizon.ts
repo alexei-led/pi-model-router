@@ -4,6 +4,7 @@ import {
   type CacheTarget,
   cachePolicy,
   cacheScope,
+  usesOneHourWrites,
 } from './cache';
 import { isCost, isCount, requestPrice } from './tariff';
 
@@ -74,8 +75,9 @@ export const priceHorizon = (
   const laterRate = reuse?.laterHitRate ?? 1;
   if (!isCount(reads) || !isCost(laterRate) || laterRate > 1) return undefined;
   const readTokens = Math.min(prefix, reads);
+  const oneHourWrites = usesOneHourWrites(candidate);
   const price = (read: number) =>
-    requestPrice(model, prompt, output, mode, prefix, read);
+    requestPrice(model, prompt, output, mode, prefix, read, oneHourWrites);
   const coldUsd = price(0);
   const warm = price(prefix);
   if (coldUsd === undefined || warm === undefined) return undefined;
@@ -147,6 +149,7 @@ const returnPenalty = (
     stay.mode,
     Math.min(prompt, workload.prefixTokens ?? prompt),
     Math.max(0, stay.readTokens - loss),
+    usesOneHourWrites(current),
   );
   return returning === undefined
     ? undefined

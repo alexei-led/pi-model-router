@@ -825,9 +825,13 @@ reusable; unknown lifetime alone gives no first-request reuse. For known
 cache modes that allow reads, later requests assume full reuse without a
 learned rate. These are scenarios, not provider cache inspection.
 
+When Pi requests one-hour Anthropic caching, projected writes use Pi's
+one-hour tariff. Measured costs use Pi's reported token buckets; the
+projection is not evidence that the backend accepted that lifetime.
+
 **Table compatibility:** Without a cache declaration on either model, explicit
-`returnRule` or disabled Pi retention, the Table review check retains the
-cold-first estimate. It prices staying and later requests using the previous
+`returnRule`, or disabled or supported one-hour Pi retention, the Table review
+check retains the cold-first estimate. It prices staying and later requests using the previous
 read-plus-write share (all reads if absent). Same-model effort changes marked
 `shared` have no rebuild premium; unknown sharing does not block them. Missing
 prices do not block this cost check. Strong relevant advice can override it.

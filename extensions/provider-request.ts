@@ -24,6 +24,7 @@ import {
   responseModelDiffers,
 } from './context';
 import { isRouterTier, parseCanonicalModelRef } from './domain';
+import { usesOneHourWrites } from './economics/cache';
 import type { EffortClaim } from './effort-queue';
 import { type EscalationState, updateEscalation } from './escalation';
 import { effectivePolicy } from './modes';
@@ -1067,6 +1068,8 @@ const applySwitchPolicy = (
     (current.proposed.cache ||
       next.proposed.cache ||
       input.cacheRetention === 'none' ||
+      usesOneHourWrites(current.proposed) ||
+      usesOneHourWrites(next.proposed) ||
       policy.returnRule !== undefined);
   const decision = evaluateSwitch({
     ...(useEconomics

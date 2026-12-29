@@ -32,6 +32,14 @@ export const cachePolicy = (target: CacheTarget): CachePolicy => {
   };
 };
 
+/** Match Pi's Anthropic request option, not lifetimes inferred from a model ID. */
+export const usesOneHourWrites = ({ model, retention }: CacheTarget): boolean =>
+  retention === 'long' &&
+  model.api === 'anthropic-messages' &&
+  (!model.compat ||
+    !('supportsLongCacheRetention' in model.compat) ||
+    model.compat.supportsLongCacheRetention !== false);
+
 export const cacheScope = ({
   model,
   thinking,

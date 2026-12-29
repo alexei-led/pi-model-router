@@ -273,7 +273,12 @@ const prepareStreamRequest = async (
         }
       : {}),
     getCurrentEngine: () => state.engineOverride ?? profile.engine ?? 'table',
-    cacheRetention: options?.cacheRetention,
+    cacheRetention:
+      options?.cacheRetention ??
+      ((options?.env?.PI_CACHE_RETENTION || process.env.PI_CACHE_RETENTION) ===
+      'long'
+        ? 'long'
+        : undefined),
     holds: input.holds,
     accumulatedCost: state.accumulatedCost,
     lastDecision: state.lastDecision,

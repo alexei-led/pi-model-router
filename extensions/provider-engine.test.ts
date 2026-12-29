@@ -1686,6 +1686,26 @@ it('honors observed cache misses under the cold credit cap during an effort-step
   expect(s.classify).not.toHaveBeenCalled();
 });
 
+it.each(['short', 'long'] as const)(
+  'uses the %s Anthropic write tariff for cold credit admission',
+  async (retention) => {
+    const s = fixture();
+    s.config.advisor = undefined;
+    const primary = required(
+      s.models.find((target) => target.id === 'primary'),
+    );
+    primary.api = 'anthropic-messages';
+    Object.assign(required(s.modelsByName.primary), {
+      billing: 'credits',
+      cache: { mode: 'explicit' },
+    });
+    // 100 prompt tokens × $5/M short or $8/M for a one-hour write.
+    s.profile.coldCreditCapUsd = 0.00065;
+    const result = await s.turn('a'.repeat(400), retention);
+    expect(result.model).toBe(retention === 'short' ? 'primary' : 'fallback');
+  },
+);
+
 it('reprices a warm credit target after its TTL expires before final dispatch', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   const s = fixture();
