@@ -43,6 +43,7 @@ import {
   thinkingUnchanged,
 } from './ui/notices';
 import { ROUTER_OUTPUT_ENTRY, renderRouterOutput } from './ui/output';
+import { openRouterQuickPanel } from './ui/quick';
 import { createRouterUIRuntime } from './ui/runtime';
 
 const hasExplicitCliModel = () =>
@@ -735,11 +736,21 @@ const routerExtension = (pi: ExtensionAPI) => {
   pi.registerEntryRenderer(ROUTER_OUTPUT_ENTRY, renderRouterOutput);
 
   registerCommands(pi, runtimeState, actions, async (ctx, tab) => {
-    const text = await openRouterInspector(
-      ctx,
-      { ...routerUI.adapters, runtimeActions: actions.runtimeActions(ctx) },
-      tab,
-    );
+    const adapters = {
+      ...routerUI.adapters,
+      runtimeActions: actions.runtimeActions(ctx),
+    };
+    const destination =
+      tab === 'quick' && ctx.mode === 'tui'
+        ? await openRouterQuickPanel(ctx, adapters, {
+            names: () => profileNames(currentConfig),
+            select: (profile) => actions.switchToRouterProfile(profile, ctx),
+          })
+        : tab === 'quick'
+          ? 'now'
+          : tab;
+    if (!destination || adapters.signal?.aborted) return;
+    const text = await openRouterInspector(ctx, adapters, destination);
     if (!text) return;
     if (ctx.mode === 'print') process.stderr.write(`${text}\n`);
     else if (ctx.mode === 'json')

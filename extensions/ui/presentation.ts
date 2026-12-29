@@ -165,6 +165,33 @@ export const routerTone = (
       ? 'warning'
       : 'accent';
 
+/** Keep pending intent separate from the route that actually ran. */
+export const pendingSummary = (s: RouterUISnapshot): string => {
+  const pending = s.pendingControls;
+  const pin =
+    pending && pending.pin !== s.controls.pin
+      ? pending.pin === 'auto'
+        ? 'unpin'
+        : `pin ${pending.pin}`
+      : undefined;
+  const mode =
+    pending && pending.mode !== s.controls.mode
+      ? pending.mode
+        ? `mode ${pending.mode}`
+        : 'inherit mode'
+      : undefined;
+  const effort = s.runtime?.queuedEffort;
+  return [
+    effort && `effort ${effort}`,
+    pin,
+    mode,
+    pending && !pin && !mode && 'settings',
+    s.pendingRoutes && 'route edits',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+};
+
 const tierRank = (tier: RouterTier): number => TIER_DISPLAY_ORDER.indexOf(tier);
 
 /** Only adjacent known generation targets establish a switch; reviews are not generation. */

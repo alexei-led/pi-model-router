@@ -55,19 +55,22 @@ const EFFORT_VALUES = ['up', 'down', 'cancel'] as const;
 const MODE_VALUES = [...ROUTER_MODES, 'default'] as const;
 const THINKING_VALUES = ['auto', ...THINKING_LEVELS] as const;
 
-const USAGE_ROWS = [
-  { line: '/router', desc: 'Overview (text outside TUI)' },
-  ...VERBS.map((verb) => ({
-    line: `/router ${verb.name}${verb.args ? ` ${verb.args}` : ''}`,
-    desc: verb.desc,
-  })),
-];
-/** Descriptions align at this column; a longer command keeps two spaces before its text. */
-const USAGE_COLUMN = 32;
-const USAGE = USAGE_ROWS.map(
-  (row) =>
-    `${row.line.padEnd(Math.max(USAGE_COLUMN, row.line.length + 2))}${row.desc}`,
-).join('\n');
+const daily = new Set(['profile', 'mode', 'pin', 'effort', 'off']);
+const helpLine = (verb: (typeof VERBS)[number]) => {
+  const line = `/router ${verb.name}${verb.args ? ` ${verb.args}` : ''}`;
+  return `${line.padEnd(Math.max(32, line.length + 2))}${verb.desc}`;
+};
+const USAGE = [
+  '/router                         Quick panel (text outside TUI)',
+  '',
+  'Daily controls',
+  ...VERBS.filter(({ name }) => daily.has(name)).map(helpLine),
+  '',
+  'Inspect and configure',
+  ...VERBS.filter(({ name }) => !daily.has(name) && name !== 'help').map(
+    helpLine,
+  ),
+].join('\n');
 
 export const registerCommands = (
   pi: ExtensionAPI,
@@ -107,7 +110,10 @@ export const registerCommands = (
     ) => Promise<boolean>;
     syncPiThinkingLevel: (level: ThinkingLevel) => void;
   },
-  openUI?: (ctx: ExtensionContext, tab: RouterUIView) => Promise<void>,
+  openUI?: (
+    ctx: ExtensionContext,
+    tab: RouterUIView | 'quick',
+  ) => Promise<void>,
 ) => {
   const notice = (
     ctx: ExtensionContext,
@@ -180,27 +186,22 @@ export const registerCommands = (
   const showStatus = (ctx: ExtensionContext) => {
     const profile = state.selectedProfile;
     const config = state.currentConfig;
-    const configured = profile ? config.profiles[profile] : undefined;
-    const preset =
-      configured?.activityPreset === 'off'
-        ? 'off'
-        : (configured?.activityPresetFamily ?? 'none (unrecognized routes)');
     const last =
       state.lastDecision?.profile === profile ? state.lastDecision : undefined;
     const budget = config.maxSessionBudget
       ? ` · soft budget ${usd(config.maxSessionBudget)}`
       : '';
     showOutput(ctx, `Router ${state.routerEnabled ? 'on' : 'off'}`, [
-      `Profile ${profile ?? 'none'} · available: ${profileNames(config).join(', ')}`,
+      `Profile ${profile ?? 'none'} · ${modeLine()}`,
       ...(last && state.routerEnabled
         ? [
             `${tierMeter(last.tier)} ${decisionLabel(last)}${last.activity ? `  ${last.activity}` : ''}  ${decisionReason(last)}`,
           ]
         : []),
-      `${modeLine()} · activity routing: ${config.activityRouting ?? 'on'} · preset ${preset} · ${engineLine(runtimeView(state))}`,
+      engineLine(runtimeView(state)),
       `Pin: ${formatPinSummary(state.pinnedTierByProfile)} · effort: ${formatThinkingSummary(state.thinkingByProfile)}`,
       `Cost ${usd(state.accumulatedCost)} catalog, advice excluded${budget}`,
-      'Details: /router routes · /router classifier · /router usage · /router settings',
+      'More: /router details · /router usage · /router help',
       ...state.lastConfigWarnings,
     ]);
     actions.updateStatus(ctx);
@@ -544,7 +545,7 @@ export const registerCommands = (
   };
 
   pi.registerCommand('router', {
-    description: 'Router: overview, usage, settings, profile and pin',
+    description: 'Router quick panel, controls and diagnostics',
     getArgumentCompletions: (prefix) => {
       const text = prefix.trimStart();
       const parts = text.length > 0 ? text.split(/\s+/) : [];
@@ -655,7 +656,7 @@ export const registerCommands = (
       const parts = args?.trim().split(/\s+/).filter(Boolean) ?? [];
       const [verb, ...rest] = parts;
       if (!verb) {
-        if (openUI) await openUI(ctx, 'now');
+        if (openUI) await openUI(ctx, 'quick');
         else showStatus(ctx);
         return;
       }
@@ -679,6 +680,12 @@ export const registerCommands = (
           return;
         case 'status':
           if (noArgs('/router status')) showStatus(ctx);
+          return;
+        case 'details':
+          if (noArgs('/router details')) {
+            if (openUI) await openUI(ctx, 'now');
+            else showStatus(ctx);
+          }
           return;
         case 'routes':
         case 'classifier':

@@ -62,41 +62,18 @@ Start your prompt with `morethink` or `lessthink` to move one supported effort l
 
 ## Inspect routing in Pi
 
-Run **`/router`** for five tabs: **Now · Routes · Classifier · Usage · Settings**.
-Open any tab with `/router routes`, `/router classifier`, `/router usage` or `/router settings`.
-`/router status` returns short text.
-The two-line strip is on in new sessions. `/router widget` switches to a quiet footer status instead.
+Run **`/router`** for a Quick panel with profile, mode and pin pickers. The
+one-line strip shows the actual model and effort. `/router details` opens the
+full inspector; `/router status` gives short text.
 
-Earlier inspector layout (Pi 1.5 in agterm, illustrative models; 0.26 also shows engine and decision details):
-
-```text
-╭──────────────────────────────────────────────────────╮
-│ Router / auto                                        │
-│ ›Now | Routes | Classifier | Usage | Settings        │
-│ ▂▄ GLM 5.3 Flash · low ⏵ pinned                      │
-│ zai/glm-5.3-flash · effort low                       │
-│ Pinned route                                         │
-│ balanced (default) · bypassed by pin · /router mode  │
-│                                                      │
-│ Recent · 2                                           │
-│ Observed: ▂▄▆ MiMo V2.6 Flash · high · baseline      │
-│ Model switch: ▂▄▆ MiMo V2.6 Flash · high → ▂▄ GLM    │
-│ 5.3 Flash · low · pinned                             │
-│ Why this route? | Done                               │
-╰──────────────────────────────────────────────────────╯
-```
-
-The bars `▂ ▂▄ ▂▄▆ ▂▄▆█` name the tier, `micro` to `high`, on every surface.
-Use **Details** in Routes to expand activity overrides and fallbacks. **1–5** switches tabs except while entering numeric values or using a route picker.
-[Inspector controls](docs/user-guide.md#native-inspector) · [Classifier setup](docs/classifier-advisor.md)
+[Quick panel and advanced controls](docs/user-guide.md#native-inspector) · [Classifier setup](docs/classifier-advisor.md)
 
 ## A turn in Pi
 
 This illustrative strip shows a low-tier choice after completion. It is not a routing promise or a latency benchmark.
 
 ```text
-▂▄ GPT 6 Luna · low  = fits
-auto · balanced (default) · classifier 807 ms
+▂▄ GPT 6 Luna · low  balanced  /router
 ```
 
 The model answers and calls tools. Periodic background reviews use bounded current-loop progress; a fresh recommendation can apply at the next request. Table can hold a costly switch, while strong relevant advice can override the estimate. Pins, consent and generation safeguards still apply.

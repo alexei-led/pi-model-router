@@ -33,11 +33,10 @@ This example uses illustrative model references. Replace them with models and ef
 8. Run `/router` to inspect the result.
 
 With this profile and no active advisor or pin, the completed route has this
-illustrative two-line strip:
+illustrative one-line strip:
 
 ```text
-▂▄▆ GPT 6.1 Terra · medium  = baseline
-auto · balanced (default)
+▂▄▆ GPT 6.1 Terra · medium  balanced  /router
 ```
 
 The baseline is the configured default, not a tier inferred from prompt words.
@@ -337,22 +336,15 @@ still owns model registration and credentials.
 
 ## Understand the result
 
-| Part of the strip             | Meaning                                                                                                                                                              |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `▂ ▂▄ ▂▄▆ ▂▄▆█`               | The tier that ran: `micro`, `low`, `medium`, `high`. The same bars name a tier on every surface.                                                                     |
-| Model name and effort         | The routed generation target, such as `Opus 5.5 · high`, not the classifier's choice. `ui.statusLine: "detailed"` shows `provider/model`.                            |
-| Activity                      | A noun after the effort when an activity cell ran. A base route shows none. [Read activity labels](activity-routing.md#understand-the-display).                      |
-| `↑ ↓ = … ! ⏵` and a few words | Why: `↑` stronger, `↓` cheaper, `=` stays, `…` waits, `!` fault, `⏵` pin. Examples: `↑ clearly stronger`, `= fits`, `… cheaper, waiting`, `! timed out`, `⏵ pinned`. |
-| `= reused`                    | A tool turn reused the route. A separate background review can still start.                                                                                                             |
-| `! fallback`                  | Another configured generation target ran, possibly in the same tier.                                                                                                 |
-| Second line                   | Profile, mode with its source, and the classifier time when its advice was accepted.                                                                                 |
-| `⏵ next turn: …`              | Applied controls waiting for a user turn. The generation does not change until then.                                                                                 |
+The route strip shows the model and physical effort that ran, the active
+mode and any pin or queued change. Tier bars run from `▂` (micro) to `▂▄▆█`
+(high). `ui.statusLine: "detailed"` shows the exact `provider/model`.
+A queued edit has a `⏵` and a fault has a `!`; the Quick panel gives the
+reason and keeps pending intent separate from the last actual route.
 
-The strip drops detail on a narrow screen in this order: the activity, then the
-reason. The tier bars and the model always stay. The footer status is shared
-with other extensions and Pi cuts it at the terminal width, so it carries only
-the bars, the model, the effort and one marker: `⏵` for a pending change and `!`
-for a recovered problem or a budget limit.
+Narrow terminals drop the `/router` hint and secondary labels to keep the
+actual route and leading marker. `/router widget` exchanges the strip for
+a shorter footer status. Only one is shown; neither replaces Pi's footer.
 
 Pi's own footer shows the session cost, token counters and context use. The
 strip does not repeat them. [Read costs and cache data](#read-costs-and-cache-data)
@@ -375,15 +367,31 @@ Use router Now, the route strip and the recorded router decision for the routed
 effort. [Native wire/server verification](testing/terra-018-acceptance.md#real-openai-generation)
 checks this distinction.
 
-The strip uses two lines. Hide it with `/router widget` to use one compact footer
-status instead. The router never replaces Pi's footer or repeats its own route
-in both places. Warning colors mark recovered problems and budget policy;
-generation failure uses the error color. Colors always have text labels.
-
 ## Native inspector
 
-Open **`/router`** for five tabs: **Now · Routes · Classifier · Usage · Settings**.
-Use `/router routes`, `/router classifier`, `/router usage` or `/router settings` to open a tab directly.
+Run **`/router`** for the Quick panel. It shows the last route, pending changes,
+a context bar, catalog generation cost and a trail of observed model switches.
+
+| Key | Action |
+| --- | --- |
+| **P** | Choose a profile; the change applies immediately. |
+| **M**, **I** | Choose a mode or pin and queue it for the next user turn. |
+| **E** | Queue or cancel a one-shot effort step. |
+| **U**, **D** | Open detailed Usage or Now. |
+| **Esc** | Close the panel. In a picker, return to the panel without changing anything. |
+
+Pickers start on the current choice when it is available. For a neighboring
+choice, press the shortcut, one arrow key, then Enter. A confirmed change
+returns you to the Pi editor.
+
+Use `/router details`, `/router routes`, `/router classifier`, `/router usage` or
+`/router settings` to open a detailed tab directly. For durable settings, edit
+the [configuration file](#configuration-reference) and run `/router reload`.
+Budget, baseline, tier effort and switch policy are file-first; the
+`/router settings` advanced editor still supports session overrides.
+`/router routes` retains per-cell session edits and `/router classifier`
+retains session model, deadline and interval edits. The quick panel does not
+edit those fields or write a file.
 
 | Tab | What it shows and controls |
 | --- | --- |
@@ -414,7 +422,7 @@ The switch trail uses adjacent known generation targets in retained active-branc
 It does not count advisor-only reviews as generation, join transitions across unknown targets,
 or infer a switch before the retained window. It is not a lifetime switching counter.
 
-Use **1–5** to jump to a tab from selectors and actions; digits still edit a focused budget or deadline input. Route pickers keep their own keyboard controls. **Left/Right** switches tabs when the tab bar is focused, or cycles a focused selector value. In Routes, **Details** expands the long activity/fallback listing so the grid stays in view. The [README](../README.md#inspect-routing-in-pi) shows the Now tab.
+Use **1–5** to jump to a tab from selectors and actions; digits still edit a focused budget or deadline input. Route pickers keep their own keyboard controls. **Left/Right** switches tabs when the tab bar is focused, or cycles a focused selector value. In Routes, **Details** expands the long activity/fallback listing so the grid stays in view. Open that view directly with `/router details`.
 
 ### Routes and pending edits
 
@@ -524,8 +532,8 @@ unchanged editor-owned control fields. Route drafts use their separate actions.
 Nothing writes router configuration files or changes provider authentication.
 
 The inspector is a right overlay at 100 columns or wider. Narrow terminals use
-a custom screen. Resize preserves the active tab, expanded details and drafts,
-then restores focus to the tab row. Mouse input is not required.
+a custom screen. In the detailed inspector, resize preserves the active tab,
+expanded details and drafts, then restores focus to the tab row. Mouse input is not required.
 
 Pin, tier effort and baseline are profile-scoped. The activated mode override is session-wide and survives resume. Cell route edits are session-only
 profile overrides. Advisor, deadline, budget, review cadence and switch-cost
@@ -657,7 +665,8 @@ Use `/router thinking auto` to clear the override.
 | `/router classifier`                              | Open classifier readiness, selection and last-operation diagnostics.                         |
 | `/router usage`                                   | Inspect retained decisions and catalog costs.                                                |
 | `/router report`                                  | Summarize retained branch usage without model names, prompts or errors. |
-| `/router settings`                                | Inspect and edit session controls in TUI.                                                    |
+| `/router details` | Open the detailed Now tab. |
+| `/router settings` | Inspect and edit advanced session controls in the TUI. |
 | `/router status`                                  | Show status. In the TUI it is a transcript entry, not sent to the model.                     |
 | `/router profile <name>`                          | Select a profile and enable the router.                                                      |
 | `/router off`                                     | Restore the previous non-router model.                                                       |

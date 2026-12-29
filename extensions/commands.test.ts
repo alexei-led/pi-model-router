@@ -151,7 +151,7 @@ const setup = (mutate?: (state: MutableCommandState) => void) => {
 };
 
 describe('unified Router commands', () => {
-  it('registers only /router and opens overview, usage and settings', async () => {
+  it('registers only /router and opens Quick, Details, Usage and Settings', async () => {
     const pi = buildMockPi();
     const register = vi.spyOn(pi, 'registerCommand');
     const open = vi.fn().mockResolvedValue(undefined);
@@ -159,7 +159,8 @@ describe('unified Router commands', () => {
     registerCommands(pi as unknown as ExtensionAPI, s.state, s.actions, open);
     expect(register.mock.calls.map(([name]) => name)).toEqual(['router']);
     for (const [args, tab] of [
-      ['', 'now'],
+      ['', 'quick'],
+      ['details', 'now'],
       ['usage', 'usage'],
       ['settings', 'settings'],
     ]) {
@@ -171,7 +172,7 @@ describe('unified Router commands', () => {
     await pi
       .command()
       .handler('usage extra', s.ctx as unknown as ExtensionCommandContext);
-    expect(open).toHaveBeenCalledTimes(3);
+    expect(open).toHaveBeenCalledTimes(4);
   });
   it.each([
     'usage',
@@ -222,6 +223,7 @@ describe('/router surface', () => {
     const { cmd } = setup();
     expect(cmd.complete('')).toEqual([
       'status',
+      'details',
       'routes',
       'classifier',
       'usage',
@@ -343,7 +345,7 @@ describe('/router status', () => {
     },
   );
 
-  it('summarizes profile, pin, thinking, cost, Jev and the last decision', async () => {
+  it('summarizes profile, pin, thinking, cost and the last decision', async () => {
     const { run, lastNotice, state } = setup((s) => {
       s.currentConfig.maxSessionBudget = 10;
       s.pinnedTierByProfile.balanced = 'high';
@@ -353,13 +355,13 @@ describe('/router status', () => {
     const [text, level] = lastNotice();
     expect(level).toBe('info');
     expect(text.split('\n')[0]).toBe('Router on');
-    expect(text).toContain('Profile balanced · available: balanced, cheap');
+    expect(text).toContain('Profile balanced · Mode: balanced');
     expect(text).toContain('Pin: balanced:high');
     expect(text).toContain(
       'Cost $0.05 catalog, advice excluded · soft budget $10.00',
     );
-    expect(text).toContain('/router settings');
-    expect(text).toContain('preset none (unrecognized routes)');
+    expect(text).toContain('/router details');
+    expect(text).not.toContain('preset');
     expect(text.split('\n').length).toBeLessThanOrEqual(8);
     expect(text).toContain('▂▄▆ GPT 4o Mini · medium  = baseline');
     expect(text).toContain('Warning 1');
@@ -424,7 +426,7 @@ describe('/router status', () => {
       }).config;
     });
     await run('');
-    expect(lastNotice()[0]).toContain('/router settings');
+    expect(lastNotice()[0]).toContain('/router details');
     expect(lastNotice()[0]).not.toContain('synthetic');
   });
 });
@@ -778,7 +780,7 @@ describe('/router mode', () => {
     });
     await run('status');
     expect(lastNotice()[0]).toContain(
-      'Mode: cost (session) · activity routing: on · preset',
+      'Profile balanced · Mode: cost (session)',
     );
   });
 });

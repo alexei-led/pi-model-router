@@ -27,7 +27,7 @@ import {
 } from './ui/format';
 import { controlLabel } from './ui/notices';
 import {
-  formatMode,
+  pendingSummary,
   routeLabel,
   routerTone,
   shortReason,
@@ -366,10 +366,7 @@ export const updateRouterUIStrip = (
 ): void => {
   if (ctx.mode !== 'tui') return;
   const tone = routerTone(snapshot);
-  const pending = snapshot.pendingControls;
-  const queued = snapshot.runtime?.queuedEffort;
-  const hasPending =
-    pending !== undefined || snapshot.pendingRoutes === true || !!queued;
+  const pending = pendingSummary(snapshot);
   const route = snapshot.actual;
   const core = route
     ? routeCore(route, preferences.statusLine)
@@ -393,7 +390,7 @@ export const updateRouterUIStrip = (
           [
             // The marker leads so the cut at the end never hides pending or fault state.
             {
-              text: `${hasPending ? '⏵ ' : fault ? '! ' : ''}${core}`,
+              text: `${pending ? '⏵ ' : fault ? '! ' : ''}${core}`,
               priority: 0,
             },
             ...(route?.activity ? [{ text: route.activity, priority: 2 }] : []),
@@ -405,44 +402,35 @@ export const updateRouterUIStrip = (
     return;
   }
   ctx.ui.setStatus('router', undefined);
-  const pendingLabel = queued
-    ? `effort ${queued}`
-    : pending !== undefined
-      ? pending.pin !== snapshot.controls.pin
-        ? `pin ${pending.pin}`
-        : 'settings changed'
-      : 'route edits queued';
-  const advice = snapshot.advice;
-  const adviceDetail =
-    advice?.outcome === 'selected' && advice.latencyMs !== undefined
-      ? `classifier ${latency(advice.latencyMs)}`
-      : undefined;
+  const reason = shortReason(snapshot);
+  const urgent =
+    /^[!…]/u.test(reason) ||
+    snapshot.lifecycle === 'budget' ||
+    snapshot.costRecovery ||
+    snapshot.reason === 'escalation' ||
+    snapshot.runtime?.lastEngine?.result.reason === 'intercom-cost';
+  const marker = `${pending ? '⏵ ' : ''}${reason.startsWith('!') ? '! ' : ''}`;
   ctx.ui.setWidget('router', (_tui, theme) => ({
     invalidate: () => {},
-    render: (width: number): string[] => {
-      const w = Math.max(1, width);
-      const second = [
-        ...(hasPending ? [`⏵ next turn: ${pendingLabel}`] : []),
-        snapshot.profile,
-        formatMode(snapshot),
-        ...(adviceDetail ? [adviceDetail] : []),
-      ].join(' · ');
-      return [
-        theme.fg(
-          tone,
-          fitParts(
-            [
-              { text: core, priority: 0 },
-              ...(route?.activity
-                ? [{ text: route.activity, priority: 2 }]
-                : []),
-              { text: shortReason(snapshot), priority: 1 },
-            ],
-            w,
-          ),
+    render: (width: number): string[] => [
+      theme.fg(
+        pending && tone !== 'error' ? 'warning' : tone,
+        fitParts(
+          [
+            { text: `${marker}${core}`, priority: 0 },
+            { text: snapshot.mode.mode, priority: 3 },
+            ...(snapshot.controls.pin === 'auto'
+              ? []
+              : [{ text: `pin ${snapshot.controls.pin}`, priority: 2 }]),
+            ...(pending ? [{ text: `next: ${pending}`, priority: 1 }] : []),
+            ...(urgent
+              ? [{ text: reason.replace(/^! /u, ''), priority: 4 }]
+              : []),
+            { text: '/router', priority: 5 },
+          ],
+          Math.max(1, width),
         ),
-        theme.fg(hasPending ? 'warning' : 'muted', truncateToWidth(second, w)),
-      ];
-    },
+      ),
+    ],
   }));
 };

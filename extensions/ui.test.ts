@@ -412,42 +412,31 @@ describe('ui.ts lifecycle strip', () => {
     }
   });
 
-  it.each(['classifier', 'clef', 'clef-flash', 'classifier'] as const)(
-    'shows %s advice through one persistent surface and leaves other statuses alone',
-    (advisor) => {
-      const ctx = context();
-      Object.assign(ctx, { mode: 'tui' });
-      updateRouterUIStrip(
-        ctx,
-        {
-          ...snapshot,
-          lifecycle: 'generating',
-          actual: {
-            tier: 'medium',
-            provider: 'test',
-            model: 'actual-model',
-            thinking: 'high',
-          },
-          advice: { advisor, outcome: 'selected', latencyMs: 42 },
+  it('shows the actual route, without repeating classifier timings, on one surface', () => {
+    const ctx = context();
+    Object.assign(ctx, { mode: 'tui' });
+    updateRouterUIStrip(
+      ctx,
+      {
+        ...snapshot,
+        lifecycle: 'generating',
+        actual: {
+          tier: 'medium',
+          provider: 'test',
+          model: 'actual-model',
+          thinking: 'high',
         },
-        { widgetEnabled: true },
-      );
-      expect(ctx.ui.setStatus).toHaveBeenCalledExactlyOnceWith(
-        'router',
-        undefined,
-      );
-      expect(widget(ctx)).toEqual([
-        '▂▄▆ Actual Model · high  = fits',
-        'p · balanced (default) · classifier 42 ms',
-      ]);
-      updateRouterUIStrip(
-        ctx,
-        { ...snapshot, lifecycle: 'off' },
-        { widgetEnabled: true },
-      );
-      expect(ctx.ui.setWidget).toHaveBeenLastCalledWith('router', undefined);
-    },
-  );
+        advice: { advisor: 'classifier', outcome: 'selected', latencyMs: 42 },
+      },
+      { widgetEnabled: true },
+    );
+    expect(ctx.ui.setStatus).toHaveBeenCalledExactlyOnceWith(
+      'router',
+      undefined,
+    );
+    expect(widget(ctx)).toEqual(['▂▄▆ Actual Model · high  balanced  /router']);
+  });
+
   it('keeps actual generation separate from pending controls', () => {
     const ctx = context();
     Object.assign(ctx, { mode: 'tui' });
@@ -467,17 +456,17 @@ describe('ui.ts lifecycle strip', () => {
       { widgetEnabled: true },
     );
     expect(widget(ctx)).toEqual([
-      '▂▄▆ Actual Medium · medium  = baseline',
-      '⏵ next turn: pin high · p · balanced (default)',
+      '⏵ ▂▄▆ Actual Medium · medium  balanced  next: pin high  /router',
     ]);
   });
 
   it.each([
-    ['pin', { pin: 'high' as const }, undefined, '⏵ next turn: pin high'],
-    ['setting', { budget: 3 }, undefined, '⏵ next turn: settings changed'],
-    ['route edits', undefined, true, '⏵ next turn: route edits queued'],
+    ['pin', { pin: 'high' as const }, undefined, 'next: pin high'],
+    ['setting', { budget: 3 }, undefined, 'next: settings'],
+    ['mode', { mode: 'cost' as const }, undefined, 'next: mode cost'],
+    ['route edits', undefined, true, 'next: route edits'],
   ])(
-    'labels queued %s changes on the second widget line',
+    'labels queued %s changes beside the actual route',
     (_name, patch, pendingRoutes, label) => {
       const ctx = context();
       Object.assign(ctx, { mode: 'tui' });
@@ -494,7 +483,8 @@ describe('ui.ts lifecycle strip', () => {
         },
         { widgetEnabled: true },
       );
-      expect(widget(ctx)[1]).toBe(`${label} · p · balanced (default)`);
+      expect(widget(ctx)).toHaveLength(1);
+      expect(widget(ctx)[0]).toContain(label);
     },
   );
 
@@ -516,16 +506,16 @@ describe('ui.ts lifecycle strip', () => {
     expect(text).not.toContain('$');
     expect(text).not.toContain('recorded');
     expect(widget(ctx)[0]).toBe(
-      '▂▄▆ anthropic/claude-sonnet-5-5 · medium  code  = baseline',
+      '▂▄▆ anthropic/claude-sonnet-5-5 · medium  balanced  /router',
     );
   });
 
   it.each([
-    [120, '▂▄▆ Sonnet 5.5 · medium  code  = baseline'],
-    [36, '▂▄▆ Sonnet 5.5 · medium  = baseline'],
+    [120, '▂▄▆ Sonnet 5.5 · medium  balanced  /router'],
+    [36, '▂▄▆ Sonnet 5.5 · medium  balanced'],
     [24, '▂▄▆ Sonnet 5.5 · medium'],
   ])(
-    'drops activity, then reason, then cuts the widget core at %i columns',
+    'drops the shortcut and then mode to fit the route at %i columns',
     (width, expected) => {
       const ctx = context();
       Object.assign(ctx, { mode: 'tui' });
@@ -613,7 +603,7 @@ describe('ui.ts lifecycle strip', () => {
       auth: 'unknown',
     },
   };
-  it('shows the mode and its source in the widget only, never in the footer', () => {
+  it('shows mode without repeating provenance or adding it to the footer', () => {
     const moded: RouterUISnapshot = {
       ...snapshot,
       mode: { mode: 'cost', source: 'session' },
@@ -621,7 +611,8 @@ describe('ui.ts lifecycle strip', () => {
     const ctx = context();
     Object.assign(ctx, { mode: 'tui' });
     updateRouterUIStrip(ctx, moded, { widgetEnabled: true });
-    expect(widget(ctx).join('\n')).toContain('p · cost (session)');
+    expect(widget(ctx)[0]).toContain('cost');
+    expect(widget(ctx)[0]).not.toContain('session');
     const prior = Object.getOwnPropertyDescriptor(process.stdout, 'columns');
     try {
       for (const columns of [80, 60]) {
@@ -642,7 +633,7 @@ describe('ui.ts lifecycle strip', () => {
     }
   });
 
-  it('shows a mode bypass in the widget', () => {
+  it('shows the active pin beside the configured mode', () => {
     const ctx = context();
     Object.assign(ctx, { mode: 'tui' });
     updateRouterUIStrip(
@@ -651,12 +642,11 @@ describe('ui.ts lifecycle strip', () => {
         ...snapshot,
         mode: { mode: 'cost', source: 'profile' },
         modeBypass: 'pin',
+        controls: { ...snapshot.controls, pin: 'high' },
       },
       { widgetEnabled: true },
     );
-    expect(widget(ctx).join('\n')).toContain(
-      'cost (profile) · bypassed by pin',
-    );
+    expect(widget(ctx)[0]).toContain('cost  pin high');
   });
 
   it('cuts the core only when even it does not fit', () => {
@@ -699,20 +689,17 @@ describe('ui.ts lifecycle strip', () => {
       if (typeof content !== 'function')
         throw new Error('Expected strip component');
       const lines = content({} as TUI, ctx.ui.theme).render(width);
-      expect(lines).toHaveLength(2);
+      expect(lines).toHaveLength(1);
       expect(lines.every((line) => visibleWidth(line) <= width)).toBe(true);
       expect(lines[0]).toContain('漢字🚀fallback');
-      expect(lines[0]).toContain('fallback');
+      expect(lines[0]).toMatch(/^! /u);
     },
   );
   it('renders choosing without a stale route, preserves widget toggles and avoids RPC', () => {
     const ctx = context();
     Object.assign(ctx, { mode: 'tui' });
     updateRouterUIStrip(ctx, snapshot, { widgetEnabled: true });
-    expect(widget(ctx)).toEqual([
-      'Router · p  … choosing',
-      'p · balanced (default)',
-    ]);
+    expect(widget(ctx)).toEqual(['Router · p  balanced  … choosing  /router']);
     updateRouterUIStrip(ctx, snapshot, { widgetEnabled: false });
     expect(ctx.ui.setWidget).toHaveBeenLastCalledWith('router', undefined);
     const rpc = context();
