@@ -1,5 +1,6 @@
 import { normalizeContext } from '@earendil-works/pi-ai';
 import {
+  convertToLlm,
   type ExtensionContext,
   SessionManager,
 } from '@earendil-works/pi-coding-agent';
@@ -16,6 +17,73 @@ import {
 } from './test/provider-harness';
 
 describe('Pi classifier provider integration', () => {
+  it('keeps local command input and output out of initial and review advice, not generation', async () => {
+    const s = setup();
+    enableAdvisors(s, 'high');
+    const advisor = required(s.state.currentConfig.advisor);
+    advisor.reviewEveryRequests = 1;
+    const manager = SessionManager.inMemory();
+    s.state.lastExtensionContext = {
+      ...required(s.state.lastExtensionContext),
+      sessionManager: manager,
+    };
+    const goal = {
+      role: 'user' as const,
+      content: 'real user goal',
+      timestamp: 1,
+    };
+    manager.appendMessage({
+      role: 'bashExecution',
+      command: 'LOCAL_COMMAND',
+      output: 'LOCAL_OUTPUT',
+      exitCode: 0,
+      cancelled: false,
+      truncated: false,
+      timestamp: 2,
+    });
+    manager.appendMessage(goal);
+    manager.appendCustomMessageEntry('router-status', 'LOCAL_STATUS', true);
+    manager.appendCustomMessageEntry('router-inspector', 'LOCAL_VIEW', true);
+    manager.appendCustomMessageEntry('subagent-notify', 'Worker ready', true);
+    const assistant = message({
+      content: [{ type: 'toolCall', id: 'one', name: 'read', arguments: {} }],
+      stopReason: 'toolUse',
+    });
+    s.delegate.mockReturnValueOnce(
+      events({ type: 'done', reason: 'toolUse', message: assistant }),
+    );
+    const first = {
+      messages: convertToLlm(manager.buildSessionContext().messages),
+    };
+    await consume(s.stream(first));
+    manager.appendMessage(assistant);
+    manager.appendMessage({
+      role: 'toolResult',
+      toolCallId: 'one',
+      toolName: 'read',
+      content: [{ type: 'text', text: 'Fixture progress' }],
+      isError: false,
+      timestamp: 3,
+    });
+    const next = {
+      messages: convertToLlm(manager.buildSessionContext().messages),
+    };
+    await consume(s.stream(next));
+    expect(s.registry.classify).toHaveBeenCalledTimes(2);
+    for (const [, request] of vi.mocked(s.registry.classify).mock.calls) {
+      const payload = JSON.stringify(request.state);
+      expect(payload).toContain(goal.content);
+      expect(payload).not.toContain('LOCAL_');
+    }
+    expect(
+      JSON.stringify(vi.mocked(s.registry.classify).mock.calls[1]?.[1].state),
+    ).toContain('Worker ready');
+    for (const [index, input] of [first, next].entries())
+      expect(s.delegate.mock.calls[index]?.[1].messages).toEqual(
+        normalizeContext(input).messages,
+      );
+  });
+
   it.each([
     [
       'explicit notification',

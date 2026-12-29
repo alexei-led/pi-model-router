@@ -6,7 +6,10 @@ import {
   type Message,
   type UserMessage,
 } from '@earendil-works/pi-ai';
-import type { SessionEntry } from '@earendil-works/pi-coding-agent';
+import {
+  convertToLlm,
+  type SessionEntry,
+} from '@earendil-works/pi-coding-agent';
 import { DEFAULT_CLASSIFIER_CONTEXT } from './constants';
 import { isObjectRecord } from './domain';
 import {
@@ -206,6 +209,51 @@ export const notificationMessageIndices = (
       ? [index]
       : [],
   );
+};
+
+/** Local commands produce native entries but Pi projects them as user text. */
+export const localOutputMessageIndices = (
+  context: Context,
+  branch: readonly SessionEntry[],
+): number[] => {
+  const keys = new Set<string>();
+  for (const entry of branch) {
+    if (entry.type === 'message' && entry.message?.role === 'bashExecution') {
+      const [projected] = convertToLlm([entry.message]);
+      if (projected?.role === 'user')
+        keys.add(userMessageKey(projected.timestamp, projected.content));
+    } else if (
+      entry.type === 'custom_message' &&
+      (entry.customType === 'router-status' ||
+        entry.customType === 'router-inspector')
+    ) {
+      keys.add(userMessageKey(Date.parse(entry.timestamp), entry.content));
+    }
+  }
+  if (!keys.size) return [];
+  return context.messages.flatMap((message, index) =>
+    message.role === 'user' &&
+    keys.has(userMessageKey(message.timestamp, message.content))
+      ? [index]
+      : [],
+  );
+};
+
+export const classifierEvidence = (
+  context: Context,
+  notifications: readonly number[],
+  localOutput: ReadonlySet<number>,
+) => {
+  if (!localOutput.size) return undefined;
+  const messages: Message[] = [];
+  const indices: number[] = [];
+  const retained = new Set(notifications);
+  for (const [index, message] of context.messages.entries()) {
+    if (localOutput.has(index)) continue;
+    if (retained.has(index)) indices.push(messages.length);
+    messages.push(message);
+  }
+  return { context: { ...context, messages }, notificationIndices: indices };
 };
 
 const utf8 = new TextEncoder();

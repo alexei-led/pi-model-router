@@ -494,11 +494,15 @@ The classifier gets bounded text, not the whole Pi transcript:
   A successful current-loop result does not revive a previous error.
 
 The router excludes system prompts, tool definitions, thinking blocks, tool
-arguments, image/binary blocks and raw router configuration.
+arguments, image/binary blocks and raw router configuration. Native local shell
+(`!`) commands and their results, and Router command readouts, are also omitted
+when Pi identifies them in the active branch. This does not change what Pi sends
+to the generation model.
 
 Before clipping classifier excerpts, the router masks common credential
 patterns, including authorization headers, key/value assignments, recognizable
-tokens, URL credentials and private-key blocks (including split blocks).
+tokens, URL credentials, common curl user/password arguments, kubeconfig client
+credentials and private-key blocks (including split blocks).
 It filters current text, dialogue, goal anchors and permitted success or error
 tool text. It checks the final request against the 28,000 estimated token limit
 and any smaller known classifier window, including typed metadata. The request

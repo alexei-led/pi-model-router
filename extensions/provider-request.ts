@@ -127,6 +127,9 @@ interface RequestRouteInput {
   isNativeRequestCurrent?: (scope?: RequestScope) => boolean;
   context: Context;
   notificationIndices?: readonly number[] | undefined;
+  classifierEvidence?:
+    | Pick<ClassifierRequest, 'context' | 'notificationIndices'>
+    | undefined;
   registry: RoutingRegistry;
   identity: RouterRequestIdentity;
   pinnedTier?: RouterTier;
@@ -467,6 +470,12 @@ const classifierScope = (input: RequestRouteInput): ClassifierCircuitScope => {
   };
 };
 
+const evidenceFor = (input: RequestRouteInput) =>
+  input.classifierEvidence ?? {
+    context: input.context,
+    notificationIndices: input.notificationIndices,
+  };
+
 const runBackgroundReview = async (
   input: RequestRouteInput,
   matrix: RouteMatrix,
@@ -483,8 +492,7 @@ const runBackgroundReview = async (
   const routingDeadline =
     performance.now() + (advisor.timeoutMs ?? DEFAULT_CLASSIFIER_TIMEOUT_MS);
   const request: ClassifierRequest = {
-    context: input.context,
-    notificationIndices: input.notificationIndices,
+    ...evidenceFor(input),
     ...(activityCandidates
       ? {
           ...((input.goalScope?.current ?? input.goalScope?.previous)
@@ -782,8 +790,7 @@ const chooseAdvisorRoute = async (
     performance.now() + (advisor.timeoutMs ?? DEFAULT_CLASSIFIER_TIMEOUT_MS);
   const circuit = classifierScope(input);
   const request: ClassifierRequest = {
-    context: input.context,
-    notificationIndices: input.notificationIndices,
+    ...evidenceFor(input),
     ...(activityCandidates
       ? {
           ...((input.goalScope?.current ?? input.goalScope?.previous)
@@ -907,9 +914,9 @@ const chooseAdvisorRoute = async (
         : (input.goalScope.current ??
           (result.goalRelation === 'new-task'
             ? currentGoalExcerpt(
-                input.context,
+                request.context,
                 Math.min(256, Math.floor((advisor.maxStateTokens ?? 0) / 4)),
-                input.notificationIndices,
+                request.notificationIndices,
                 advisor.context,
               )
             : undefined));

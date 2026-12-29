@@ -12,7 +12,12 @@ import {
   type UserMessage,
 } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { notificationMessageIndices, promptControlUser } from './context';
+import {
+  classifierEvidence,
+  localOutputMessageIndices,
+  notificationMessageIndices,
+  promptControlUser,
+} from './context';
 import type { EffortClaim } from './effort-queue';
 import { modeForProfile } from './modes';
 import type { ProviderHolds } from './provider-failover';
@@ -180,11 +185,11 @@ const prepareStreamRequest = async (
     entries,
     profile.notificationTypes,
   );
+  const localOutput = new Set(localOutputMessageIndices(context, entries));
+  const ignored = new Set([...notifications, ...localOutput]);
   const routingContext = {
     ...context,
-    messages: context.messages.filter(
-      (_message, index) => !notifications.includes(index),
-    ),
+    messages: context.messages.filter((_message, index) => !ignored.has(index)),
   };
   const branch = branchIds(entries);
   const owner = extensionContext?.sessionManager.getSessionId?.();
@@ -246,12 +251,13 @@ const prepareStreamRequest = async (
     getCurrentConfig: () => state.currentConfig,
     isNativeRequestCurrent,
     context,
-    notificationIndices: notifications,
+    notificationIndices: [...ignored],
+    classifierEvidence: classifierEvidence(context, notifications, localOutput),
     getControlUser: () =>
       promptControlUser(
         context,
         state.lastExtensionContext?.sessionManager.getBranch() ?? entries,
-        notifications,
+        [...ignored],
       ),
     registry,
     identity,
