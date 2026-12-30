@@ -45,6 +45,23 @@ describe('status line configuration', () => {
       expect(normalizeConfig({ ui }).config.ui?.statusLine).toBe('compact');
     },
   );
+  it('merges independent layout settings and ignores invalid values without logging them', () => {
+    expect(
+      normalizeConfig(
+        mergeConfig(
+          { ui: { placement: 'above', panel: 'bottom' } },
+          { ui: { panel: 'auto' } },
+        ),
+      ).config.ui,
+    ).toEqual({ placement: 'above', panel: 'auto', statusLine: 'compact' });
+    const result = normalizeConfig({ ui: { placement: 'PRIVATE', panel: [] } });
+    expect(result.config.ui).toMatchObject({
+      placement: 'below',
+      panel: 'inline',
+    });
+    expect(result.warnings.join()).toMatch(/ui.placement.*ui.panel/u);
+    expect(result.warnings.join()).not.toContain('PRIVATE');
+  });
   it('merges the project UI preference without touching routing', () => {
     const result = normalizeConfig(
       mergeConfig(

@@ -217,6 +217,15 @@ export interface RouterProfile {
   micro?: RoutedTierConfig | undefined;
 }
 
+export const STRIP_PLACEMENTS = ['below', 'above', 'status', 'hidden'] as const;
+export const PANEL_LAYOUTS = ['inline', 'side', 'bottom', 'auto'] as const;
+export type StripPlacement = (typeof STRIP_PLACEMENTS)[number];
+export type PanelLayout = (typeof PANEL_LAYOUTS)[number];
+export interface RouterLayout {
+  placement: StripPlacement;
+  panel: PanelLayout;
+}
+
 export type StatusLineMode = 'compact' | 'detailed';
 
 export interface RouterSwitchPolicy {
@@ -236,7 +245,7 @@ export interface RouterSwitchPolicy {
 export interface RouterConfig {
   activityRouting?: ActivityRouting | undefined;
   switchPolicy?: RouterSwitchPolicy | undefined;
-  ui?: { statusLine: StatusLineMode } | undefined;
+  ui?: ({ statusLine: StatusLineMode } & Partial<RouterLayout>) | undefined;
   advisor?: AdvisorConfig | undefined;
   debug?: boolean | undefined;
   maxSessionBudget?: number | undefined;
@@ -584,6 +593,7 @@ export interface RouterLastProfileState {
 }
 
 export interface PersistedStateInput {
+  layout?: Partial<RouterLayout> | undefined;
   routerEnabled: boolean;
   modeOverride?: RouterMode | undefined;
   selectedProfile: string | undefined;
@@ -598,6 +608,7 @@ export interface PersistedStateInput {
 }
 
 export interface RouterPersistedState {
+  layout?: Partial<RouterLayout> | undefined;
   ownerSessionId?: string | undefined;
   enabled: boolean;
   selectedProfile: string;
@@ -915,6 +926,10 @@ export type RouterUIDiagnostic =
   | 'cache'
   | 'evidence';
 export interface RouterUIAdapters {
+  layout?: {
+    get: () => RouterLayout;
+    set: (change: Partial<RouterLayout> | 'reset') => void;
+  };
   diagnostics?: (topic: RouterUIDiagnostic) => readonly string[];
   /** Bound to the owner, branch lifecycle and profile that opened this view. */
   runtimeActions?: RouterRuntimeActions | undefined;
@@ -933,6 +948,9 @@ export interface RouterUIAdapters {
 }
 
 export interface RouterUIPreferences {
+  placement?: StripPlacement;
+  adapters?: RouterUIAdapters;
+  openQuick?: () => void;
   widgetEnabled: boolean;
   statusLine?: StatusLineMode | undefined;
 }

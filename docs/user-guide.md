@@ -342,9 +342,16 @@ mode and any pin or queued change. Tier bars run from `▂` (micro) to `▂▄�
 A queued edit has a `⏵` and a fault has a `!`; the Quick panel gives the
 reason and keeps pending intent separate from the last actual route.
 
-Narrow terminals drop the `/router` hint and secondary labels to keep the
-actual route and leading marker. `/router widget` exchanges the strip for
-a shorter footer status. Only one is shown; neither replaces Pi's footer.
+The strip is one row below the editor by default. In fullscreen Pi, click a
+▾ to open a second row of choices. Click a mode, pin or one-shot effort
+(**Next**) to select it, or click the same ▴ to close. The editor keeps focus.
+Click the route to open Quick. On narrow screens the route and leading
+markers take priority over the buttons. Run `/router` for any missing action.
+In regular mode use the keyboard. Mouse support depends on the terminal.
+
+`/router widget` exchanges the strip for a shorter, host-rendered footer
+status. From a hidden or status-only layout it enables the strip. Neither
+surface replaces Pi's footer.
 
 Pi's own footer shows the session cost, token counters and context use. The
 strip does not repeat them. [Read costs and cache data](#read-costs-and-cache-data)
@@ -369,8 +376,10 @@ checks this distinction.
 
 ## Native inspector
 
-Run **`/router`** for the Quick panel. It shows the last route, pending changes,
-a context bar, catalog generation cost and a trail of observed model switches.
+Run **`/router`** for the Quick panel. It shows the last route, pending changes
+and the installed version when space permits. At 100 columns or more it adds
+context use, catalog generation cost and recent model switches. Click a command
+in fullscreen Pi, or use these keys in either terminal mode.
 
 | Key | Action |
 | --- | --- |
@@ -531,9 +540,29 @@ changed control fields. **Discard** affects that draft. **Undo** reverses only
 unchanged editor-owned control fields. Route drafts use their separate actions.
 Nothing writes router configuration files or changes provider authentication.
 
-The inspector is a right overlay at 100 columns or wider. Narrow terminals use
-a custom screen. In the detailed inspector, resize preserves the active tab,
-expanded details and drafts, then restores focus to the tab row. Mouse input is not required.
+### Choose a layout
+
+Open **`/router settings`** and press **w** to cycle strip placement, **l**
+(lowercase L) to cycle panel layout, or **0** to restore the configured layout.
+Leave numeric inputs first. You can also click these labels. Layout changes
+take effect immediately and follow the session branch; they do not apply
+routing drafts or edit any file. For new sessions, set `ui` in your user or
+project file (project keys override matching user keys):
+
+```json
+{ "ui": { "placement": "below", "panel": "inline", "statusLine": "compact" } }
+```
+
+- **placement**: `below` (default) or `above` the editor, `status` in Pi’s
+  footer, or `hidden` for commands only. Custom footers decide how to show status.
+- **panel**: `inline` (default) temporarily replaces the editor and restores
+  your input on close. `side` floats at the top right; `bottom` floats near
+  the bottom center. `auto` uses bottom for Quick and side for the inspector.
+  Overlays can cover content. Below 100 terminal columns all panels use inline.
+- The inspector keeps its tab, expanded details and drafts when resizing
+  between layouts. In fullscreen, click a tab (the single narrow label cycles
+  tabs), scroll with the wheel, or click Esc to go back or close. The keyboard
+  remains available for every action.
 
 Pin, tier effort and baseline are profile-scoped. The activated mode override is session-wide and survives resume. Cell route edits are session-only
 profile overrides. Advisor, deadline, budget, review cadence and switch-cost
@@ -729,7 +758,9 @@ The [complete example](../model-router.example.json) shows aliases, tier/activit
 | `modes.<mode>.policy`                 | Switch-policy values for one mode, which replace the built-in mode values.                                                                                                                                                     |
 | `switchPolicy.strongAdviceConfidence` | Minimum relevant classifier confidence that can override estimated switch cost. Default 0.9. Tier and activity confidence are independent.                                                                                     |
 | `models`                              | Aliases with a `model` reference, optional `contextWindow`/`maxTokens`, and exact `effortCacheSharing: shared\|separate\|unknown` metadata. Omitted metadata means unknown.                                                    |
-| `ui.statusLine`                       | `compact` by default. `detailed` adds the full provider/model reference and recorded catalog cost, still within two widget lines.                                                                                              |
+| `ui.placement` | `below` (default), `above`, `status` or `hidden`. [Choose a layout](#choose-a-layout). |
+| `ui.panel` | `inline` (default), `side`, `bottom` or `auto`. [Choose a layout](#choose-a-layout). |
+| `ui.statusLine`                       | `compact` by default. `detailed` uses the provider/model reference instead of a short name.                                                                                              |
 
 `maxSessionBudget` and model capacities must be positive, finite numbers. Invalid values are ignored with a warning.
 The budget is not a spending cap. It excludes advisor costs, and a pin takes priority.
@@ -898,7 +929,7 @@ restored on resume. `/router log clear` clears retained history and replay, not
 the latest decision, earlier Pi session entries or the budget counter.
 
 On `/tree`, Pi keeps the active model. The router restores pins, effort and mode
-overrides, accumulated cost, logging, widget preference and recent decisions
+overrides, accumulated cost, logging, layout preferences and recent decisions
 from the destination branch. Without a matching snapshot it uses defaults.
 A mode override survives resume, not `/new`. Adaptive switch session overrides
 reset on reload or session replacement; put durable policy in configuration.
@@ -997,8 +1028,7 @@ Run `/router log on` if the resumed session had collection off.
    profiles stay accessible through the explicit profile argument.
 3. Use `/router status` for the short text summary. New sessions show the strip
    by default; restored sessions retain their widget preference. Use
-   `/router widget` for a quiet footer instead. Detailed status stays at two
-   lines; cache/probability diagnostics remain in `/router log`.
+   `/router widget` for a quiet footer instead. Cache/probability diagnostics remain in `/router log`.
 
 The generic classifier migration is documented below.
 

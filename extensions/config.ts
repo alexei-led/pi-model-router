@@ -48,7 +48,13 @@ import type {
   RouterSwitchPolicy,
   RouterTier,
 } from './types';
-import { ROUTER_ACTIVITIES, ROUTER_MODES, ROUTER_TIERS } from './types';
+import {
+  PANEL_LAYOUTS,
+  ROUTER_ACTIVITIES,
+  ROUTER_MODES,
+  ROUTER_TIERS,
+  STRIP_PLACEMENTS,
+} from './types';
 
 type WithReadFailure<T> = T & { failed?: true };
 
@@ -1561,7 +1567,14 @@ export const normalizeConfig = (raw: RawRouterConfig): ConfigLoadResult => {
     warnings,
   );
 
-  const statusLine = isObjectRecord(raw.ui) ? raw.ui.statusLine : undefined;
+  const ui = isObjectRecord(raw.ui) ? raw.ui : {};
+  const placement = STRIP_PLACEMENTS.find((value) => value === ui.placement);
+  const panel = PANEL_LAYOUTS.find((value) => value === ui.panel);
+  if (ui.placement !== undefined && !placement)
+    warnings.push('Invalid ui.placement; using below.');
+  if (ui.panel !== undefined && !panel)
+    warnings.push('Invalid ui.panel; using inline.');
+  const statusLine = ui.statusLine;
   if (
     raw.ui !== undefined &&
     (!isObjectRecord(raw.ui) ||
@@ -1585,7 +1598,11 @@ export const normalizeConfig = (raw: RawRouterConfig): ConfigLoadResult => {
       modes: normalizeModes(raw.modes, warnings),
       activityRouting: raw.activityRouting === 'off' ? 'off' : 'on',
       switchPolicy: effectiveSwitchPolicy,
-      ui: { statusLine: statusLine === 'detailed' ? 'detailed' : 'compact' },
+      ui: {
+        statusLine: statusLine === 'detailed' ? 'detailed' : 'compact',
+        placement: placement ?? 'below',
+        panel: panel ?? 'inline',
+      },
       advisor: normalizeAdvisorConfig(raw.advisor, warnings),
       debug: typeof raw.debug === 'boolean' ? raw.debug : false,
       maxSessionBudget,

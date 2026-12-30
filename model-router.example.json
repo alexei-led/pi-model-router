@@ -1,5 +1,6 @@
 {
   "activityRouting": "on",
+  "ui": { "placement": "below", "panel": "inline", "statusLine": "compact" },
   "switchPolicy": {
     "horizonRequests": 5,
     "costSensitivity": 0.5,

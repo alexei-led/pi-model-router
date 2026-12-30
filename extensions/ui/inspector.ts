@@ -1,5 +1,5 @@
 import type { ExtensionContext, Theme } from '@earendil-works/pi-coding-agent';
-import type { Component, TUI } from '@earendil-works/pi-tui';
+import type { Component, TUI, TuiMouseEvent } from '@earendil-works/pi-tui';
 import {
   Input,
   matchesKey,
@@ -23,10 +23,12 @@ import type {
   RouterUIView,
 } from '../types';
 import {
+  PANEL_LAYOUTS,
   ROUTER_ACTIVITIES,
   ROUTER_TIERS,
   ROUTER_UI_VIEWS,
   ROUTING_ENGINES,
+  STRIP_PLACEMENTS,
 } from '../types';
 import { validateRouterUIControls } from './controls';
 import { engineLine } from './diagnostics';
@@ -38,6 +40,13 @@ import {
   usdFine,
 } from './format';
 import { movementLines, settingsLines } from './insights';
+import {
+  MouseTargets,
+  type Position,
+  panelOptions,
+  panelPosition,
+  routerVersion,
+} from './layout';
 import {
   activityRouteLines,
   activityRoutingSummary,
@@ -578,6 +587,7 @@ export class RouterUIDraft {
 /** No listeners or rendering outside the custom interaction. */
 export class RouterUIInspector implements Component {
   focused = false;
+  private readonly mouse = new MouseTargets();
   private tab = 0;
   advanced = false;
   details = false;
@@ -615,7 +625,7 @@ export class RouterUIInspector implements Component {
     private readonly adapters: RouterUIAdapters,
     readonly editor: RouterUIDraft,
     private readonly done: (result: 'close' | 'resize') => void,
-    private readonly wide: boolean,
+    private readonly position: Position,
     private readonly interrupted: (data: string) => boolean = (data) =>
       matchesKey(data, 'ctrl+c'),
   ) {
@@ -1179,6 +1189,7 @@ export class RouterUIInspector implements Component {
   dispose = (): void => {
     if (this.disposed) return;
     this.disposed = true;
+    this.mouse.clear();
     this.unsubscribe?.();
     this.adapters.signal?.removeEventListener('abort', this.abort);
   };
@@ -1273,6 +1284,13 @@ export class RouterUIInspector implements Component {
     }
     const fields = this.fields();
     const field = fields[this.focus - 1];
+    if (
+      this.currentTab() === 'settings' &&
+      field !== 'budget' &&
+      field !== 'timeout' &&
+      this.layoutKey(data)
+    )
+      return;
     if (field !== 'budget' && field !== 'timeout' && /^[1-5]$/u.test(data)) {
       this.selectTab(ROUTER_UI_VIEWS[Number(data) - 1] ?? 'now');
     } else if (matchesKey(data, 'tab') || matchesKey(data, 'shift+tab')) {
@@ -1604,14 +1622,114 @@ export class RouterUIInspector implements Component {
       ),
     ];
   };
+  private layoutKey = (key: string) => {
+    const layout = this.adapters.layout;
+    if (!layout) return false;
+    const { placement, panel } = layout.get();
+    if (key === 'w')
+      layout.set({
+        placement:
+          STRIP_PLACEMENTS[
+            (STRIP_PLACEMENTS.indexOf(placement) + 1) % STRIP_PLACEMENTS.length
+          ] ?? 'below',
+      });
+    else if (key === 'l')
+      layout.set({
+        panel:
+          PANEL_LAYOUTS[
+            (PANEL_LAYOUTS.indexOf(panel) + 1) % PANEL_LAYOUTS.length
+          ] ?? 'inline',
+      });
+    else if (key === '0') layout.set('reset');
+    else return false;
+    this.tui.requestRender();
+    return true;
+  };
+  handleMouse = (event: TuiMouseEvent) => {
+    if (this.disposed || this.editor.busy) return;
+    if (event.type === 'wheel' && event.wheelDelta) {
+      this.scroll = Math.max(0, this.scroll + event.wheelDelta);
+      this.tui.requestRender();
+      return { handled: true };
+    }
+    return this.mouse.handle(event);
+  };
+  private header = (w: number, framed: boolean) => {
+    const x = framed ? 2 : 0;
+    const y = framed ? 1 : 0;
+    const title = `Router / ${this.snapshot.profile}`;
+    const close =
+      this.routesOpen || this.diagnostic || this.confirmReset
+        ? 'Esc back'
+        : 'Esc ×';
+    const room = w - visibleWidth(close);
+    const lines = [
+      this.theme.fg(
+        'accent',
+        truncateToWidth(
+          `${title}  ${routerVersion}`,
+          Math.max(1, room),
+          '…',
+          true,
+        ) + close,
+      ),
+    ];
+    if (room > 0)
+      this.mouse.add(y, x + room, close, () => this.handleInput('\x1b'));
+    const full = visibleWidth(tabs.join(' | ')) + 1 <= w;
+    let row = '';
+    for (const [i, name] of tabs.entries()) {
+      if (!full && i !== this.tab) continue;
+      if (row) row += ' | ';
+      const label = full
+        ? `${!this.routesOpen && this.focus === 0 && i === this.tab ? '›' : ''}${name}`
+        : `${i + 1}/${tabs.length} ${name} · ←→ tabs`;
+      if (!this.routesOpen)
+        this.mouse.add(y + 1, x + visibleWidth(row), label, () => {
+          this.selectTab(
+            full
+              ? name.toLowerCase()
+              : (ROUTER_UI_VIEWS[(i + 1) % tabs.length] ?? 'now'),
+          );
+          this.tui.requestRender();
+        });
+      row += this.theme.fg(i === this.tab ? 'accent' : 'muted', label);
+    }
+    lines.push(row);
+    if (this.currentTab() === 'settings' && this.adapters.layout) {
+      const layout = this.adapters.layout.get();
+      let bar = '';
+      for (const [key, label] of [
+        ['w', `W Strip:${layout.placement}`],
+        ['l', `L Panel:${layout.panel}`],
+        ['0', '0 Reset'],
+      ] as const) {
+        if (bar) bar += '  ';
+        if (visibleWidth(bar + label) <= w)
+          this.mouse.add(y + 2, x + visibleWidth(bar), label, () =>
+            this.layoutKey(key),
+          );
+        bar += label;
+      }
+      lines.push(this.theme.fg('accent', bar));
+    }
+    return lines;
+  };
   render = (width: number): string[] => {
-    if (this.tui.terminal.columns >= 100 !== this.wide) {
+    this.mouse.clear();
+    if (
+      panelPosition(
+        this.adapters.layout?.get().panel,
+        this.tui.terminal.columns,
+      ) !== this.position
+    ) {
       queueMicrotask(() => this.close('resize'));
     }
     const framed = width >= 8 && this.tui.terminal.rows >= 11;
     const w = Math.max(1, width - (framed ? 4 : 0));
     // A non-overlay custom component replaces the editor, not Pi's footer/widgets.
-    const chromeRows = this.wide ? 2 : 8;
+    const chromeRows =
+      this.position === 'side' ? 2 : this.position === 'bottom' ? 6 : 8;
     let height = Math.max(
       1,
       this.tui.terminal.rows - chromeRows - (framed ? 2 : 0),
@@ -1623,22 +1741,7 @@ export class RouterUIInspector implements Component {
     else this.focus = Math.min(this.focus, fields.length + actions.length);
     const color = (selected: boolean, text: string): string =>
       this.theme.fg(selected ? 'accent' : 'muted', text);
-    const header = [
-      this.theme.fg('accent', `Router / ${this.snapshot.profile}`),
-      visibleWidth(tabs.join(' | ')) + 1 <= w
-        ? tabs
-            .map((tab, i) =>
-              color(
-                i === this.tab,
-                `${!this.routesOpen && this.focus === 0 && i === this.tab ? '›' : ''}${tab}`,
-              ),
-            )
-            .join(' | ')
-        : color(
-            true,
-            `${this.tab + 1}/${tabs.length} ${tabs[this.tab]} · ←→ tabs`,
-          ),
-    ];
+    const header = height >= 7 ? this.header(w, framed) : [];
     const footer = this.footer(w, fields.length, actions, color);
     const body = this.diagnostic
       ? []
@@ -1696,7 +1799,7 @@ export class RouterUIInspector implements Component {
         ),
       );
     }
-    if (this.wide && height >= 7)
+    if (height >= 7)
       height = Math.min(height, header.length + body.length + footer.length);
     const bodyHeight = Math.max(1, height - header.length - footer.length);
     this.pageStep = Math.min(bodyHeight, 5);
@@ -1762,7 +1865,10 @@ export const openRouterInspector = async (
   };
   while (repeat && !adapters.signal?.aborted) {
     let component: RouterUIInspector | undefined;
-    const wide = (terminal?.columns ?? process.stdout.columns ?? 80) >= 100;
+    const position = panelPosition(
+      adapters.layout?.get().panel,
+      terminal?.columns ?? process.stdout.columns ?? 80,
+    );
     try {
       const result = await ctx.ui.custom<'close' | 'resize'>(
         (tui, theme, keybindings, done) => {
@@ -1773,7 +1879,7 @@ export const openRouterInspector = async (
             adapters,
             editor,
             done,
-            wide,
+            position,
             (data) => keybindings.matches(data, 'app.interrupt'),
           );
           component.selectTab(initialTab);
@@ -1787,13 +1893,8 @@ export const openRouterInspector = async (
         },
         {
           // Narrow uses Pi's custom screen; resize reopens preserving the shared draft.
-          overlay: wide,
-          overlayOptions: () => ({
-            anchor: 'top-right',
-            width: 56,
-            maxHeight: '100%',
-            margin: 1,
-          }),
+          overlay: position !== 'inline',
+          overlayOptions: () => panelOptions(position, 56),
         },
       );
       repeat = result === 'resize';

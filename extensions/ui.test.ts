@@ -315,14 +315,14 @@ describe('ui.ts lifecycle strip', () => {
   it.each([
     [80, '▂▄▆ Sonnet 5.5 · medium  code'],
     [40, '▂▄▆ Sonnet 5.5 · medium  code'],
-    [24, '▂▄▆ Sonnet 5.5 · medium'],
+    [24, '▂▄▆ Sonnet 5.5 · medium  code'],
   ])(
-    'keeps the footer core and drops the activity first at %i columns',
+    'leaves final clipping to the host so the status can expand after resize from %i columns',
     (columns, expected) => {
       withColumns(columns, () => {
         const text = footer({ lifecycle: 'idle', actual: sonnet });
         expect(text).toBe(expected);
-        expect(visibleWidth(text)).toBeLessThanOrEqual(Math.min(columns, 40));
+        expect(visibleWidth(text)).toBeLessThanOrEqual(40);
       });
     },
   );
