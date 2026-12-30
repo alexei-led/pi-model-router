@@ -1769,6 +1769,46 @@ describe('index.ts (orchestrator)', () => {
     return { ...session, snapshot, visit };
   };
 
+  it('saves layout overrides per branch, guards a stale view and rolls back failed writes', async () => {
+    const status = vi.spyOn(ui, 'updateRouterUIStrip');
+    try {
+      const s = await treeFixture();
+      const saved = s.snapshot();
+      const display = () => {
+        const layout = status.mock.calls.at(-1)?.[2].adapters?.layout;
+        if (!layout) throw new Error('missing layout');
+        return layout;
+      };
+      const initial = display();
+      expect(initial.get()).toEqual({ placement: 'below', panel: 'inline' });
+      initial.set({ placement: 'hidden', panel: 'auto' });
+      const edited = s.snapshot();
+      expect(edited.layout).toEqual({ placement: 'hidden', panel: 'auto' });
+      await s.run('widget');
+      expect(display().get().placement).toBe('below');
+      await s.visit(edited, { ...edited, layout: { placement: 'bogus' } });
+      expect(display().get().placement).toBe('hidden');
+      initial.set('reset');
+      expect(display().get().placement).toBe('hidden');
+      mockPi.appendEntry.mockImplementationOnce(() => {
+        throw new Error('PRIVATE');
+      });
+      display().set('reset');
+      expect(display().get().placement).toBe('hidden');
+      display().set('reset');
+      expect(s.snapshot().layout).toBeUndefined();
+      s.state.currentConfig.ui = { statusLine: 'compact', placement: 'above' };
+      display().set({ placement: 'status' });
+      await s.run('widget');
+      expect(display().get().placement).toBe('above');
+      expect(s.snapshot().layout).toBeUndefined();
+      delete s.state.currentConfig.ui;
+      await s.visit(saved);
+      expect(display().get()).toEqual({ placement: 'below', panel: 'inline' });
+    } finally {
+      status.mockRestore();
+    }
+  });
   it('restores tree controls and cost in both directions before refreshing the strip or dispatching', async () => {
     const s = await treeFixture();
     s.state.currentConfig.maxSessionBudget = 0.01;

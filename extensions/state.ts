@@ -41,11 +41,20 @@ import {
   isRoutingReasonCode,
   MODE_LEVERS,
   MODE_SOURCES,
+  PANEL_LAYOUTS,
   PROMPT_CONTROL_OUTCOMES,
   PROMPT_KEYWORDS,
   ROUTER_PHASES,
+  STRIP_PLACEMENTS,
   SWITCH_COST_REASONS,
 } from './types';
+
+const validLayout = (layout: unknown) =>
+  isObjectRecord(layout) &&
+  Object.keys(layout).every((k) => k === 'placement' || k === 'panel') &&
+  (layout.placement === undefined ||
+    STRIP_PLACEMENTS.some((v) => v === layout.placement)) &&
+  (layout.panel === undefined || PANEL_LAYOUTS.some((v) => v === layout.panel));
 
 const LAST_PROFILE_STATE_FILE = 'model-router-state.json';
 
@@ -188,6 +197,7 @@ export const isRouterPersistedState = (
     isFiniteNumber(value.timestamp) &&
     (value.pinTier === undefined || isRouterTier(value.pinTier)) &&
     (value.modeOverride === undefined || isRouterMode(value.modeOverride)) &&
+    (value.layout === undefined || validLayout(value.layout)) &&
     (value.pinByProfile === undefined ||
       isMap(value.pinByProfile, isRouterTier)) &&
     (value.thinkingByProfile === undefined ||
@@ -556,6 +566,7 @@ export const buildPersistedState = ({
   thinkingByProfile,
   debugEnabled,
   widgetEnabled,
+  layout,
   debugHistory,
   lastDecision,
   lastNonRouterModel,
@@ -579,6 +590,7 @@ export const buildPersistedState = ({
     ...(modeOverride ? { modeOverride } : {}),
     debugEnabled,
     widgetEnabled,
+    ...(layout && Object.keys(layout).length ? { layout } : {}),
     debugHistory: debugHistory.slice(-MAX_DEBUG_HISTORY).map(snapshotDecision),
     lastDecision: lastDecision ? snapshotDecision(lastDecision) : undefined,
     lastNonRouterModel,

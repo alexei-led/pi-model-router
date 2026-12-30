@@ -4,18 +4,24 @@ import type {
 } from '@earendil-works/pi-coding-agent';
 import {
   matchesKey,
+  SelectList,
   truncateToWidth,
   visibleWidth,
 } from '@earendil-works/pi-tui';
-import { ROUTER_PIN_VALUES } from '../domain';
 import type {
   RouterUIAdapters,
-  RouterUIControlChange,
   RouterUISnapshot,
   RouterUIView,
 } from '../types';
-import { ROUTER_MODES } from '../types';
+import { controlChoices } from './choices';
 import { compactCount, count, percent, tierMeter, usd } from './format';
+import {
+  MouseTargets,
+  panelOptions,
+  panelPosition,
+  routerVersion,
+  WIDE_COLUMNS,
+} from './layout';
 import {
   observedRouteChanges,
   pendingSummary,
@@ -27,7 +33,6 @@ import {
 type Action = 'p' | 'm' | 'i' | 'e' | 'u' | 'd';
 type Exit = Action | 'close' | 'resize';
 const keys: readonly Action[] = ['p', 'm', 'i', 'e', 'u', 'd'];
-const WIDE_COLUMNS = 100;
 
 const contextLine = (usage: ContextUsage | undefined) => {
   const { tokens, contextWindow } = usage ?? {};
@@ -36,7 +41,26 @@ const contextLine = (usage: ContextUsage | undefined) => {
   return `Context ${textBar(share)} ${percent(share)} · ${compactCount(tokens)}/${compactCount(contextWindow)}`;
 };
 
-const summary = (s: RouterUISnapshot, usage: ContextUsage | undefined) => {
+const summary = (
+  s: RouterUISnapshot,
+  usage: ContextUsage | undefined,
+  compact: boolean,
+) => {
+  const title = `Router · ${s.profile}  ${routerVersion}`;
+  const pending = pendingSummary(s);
+  if (compact)
+    return [
+      title,
+      s.lifecycle === 'off'
+        ? 'Router off'
+        : s.actual
+          ? `${routeLabel(s.actual)} · ${shortReason(s)}`
+          : 'No routed reply yet',
+      ...(pending ? [`Next  ${pending}`] : []),
+      ...(s.lifecycle === 'off'
+        ? []
+        : [`${s.mode.mode} · pin ${s.controls.pin}`]),
+    ];
   const changes = observedRouteChanges(s.history);
   const switches = changes.filter(({ kind }) => kind === 'model');
   const recent = switches.slice(-4);
@@ -53,7 +77,7 @@ const summary = (s: RouterUISnapshot, usage: ContextUsage | undefined) => {
         ? 'Router off · choose a profile'
         : 'Now  no routed reply yet';
   return [
-    `Router · ${s.profile}`,
+    title,
     current,
     `${s.mode.mode} · ${s.controls.pin === 'auto' ? 'auto pin' : `pin ${s.controls.pin}`}`,
     `Next  ${pendingSummary(s) || 'no change queued'}`,
@@ -65,39 +89,63 @@ const summary = (s: RouterUISnapshot, usage: ContextUsage | undefined) => {
   ];
 };
 
+const commands = {
+  p: 'P Profile',
+  m: 'M Mode',
+  i: 'I Pin',
+  e: 'E Effort',
+  u: 'U Usage',
+  d: 'D Details',
+  close: 'Esc close',
+} as const;
+type Dimensions = { columns: number; mouse: boolean };
 const renderPanel = (
   s: RouterUISnapshot,
   usage: ContextUsage | undefined,
   width: number,
   rows: number,
-  wide: boolean,
+  compact: boolean,
+  targets: MouseTargets,
+  finish: (action: Exit) => void,
 ) => {
-  const footer =
+  targets.beginFrame();
+  const available =
     s.lifecycle === 'off'
-      ? ['P Profile  ·  U Usage  ·  D Details  ·  Esc close']
-      : [
-          'P Profile  ·  M Mode  ·  I Pin  ·  E Effort',
-          'U Usage    ·  D Details  ·  Esc close',
-        ];
-  const framed = width >= 8 && rows >= 13;
-  const inner = Math.max(1, width - (framed ? 4 : 0));
-  const height = Math.max(
-    footer.length,
-    rows - (wide ? 2 : 9) - (framed ? 2 : 0),
+      ? (['p', 'u', 'd', 'close'] as const)
+      : [...keys, 'close' as const];
+  const footer: string[] = [];
+  const buttons: {
+    key: keyof typeof commands;
+    row: number;
+    left: number;
+    text: string;
+  }[] = [];
+  let line = '';
+  for (const key of available) {
+    const text =
+      width < 28
+        ? key === 'close'
+          ? 'Esc'
+          : key.toUpperCase()
+        : commands[key];
+    if (line && visibleWidth(line) + 2 + visibleWidth(text) > width) {
+      footer.push(line);
+      line = '';
+    }
+    if (line) line += '  ';
+    buttons.push({ key, row: footer.length, left: visibleWidth(line), text });
+    line += text;
+  }
+  footer.push(line);
+  const header = summary(s, usage, compact).slice(
+    0,
+    Math.max(0, rows - footer.length),
   );
-  const content = [
-    ...summary(s, usage).slice(0, height - footer.length),
-    ...footer,
-  ].map((line) => truncateToWidth(line, inner));
-  if (!framed) return content;
-  return [
-    `╭${'─'.repeat(width - 2)}╮`,
-    ...content.map(
-      (line) =>
-        `│ ${line}${' '.repeat(Math.max(0, inner - visibleWidth(line)))} │`,
-    ),
-    `╰${'─'.repeat(width - 2)}╯`,
-  ];
+  for (const button of buttons)
+    targets.add(header.length + button.row, button.left, button.text, () =>
+      finish(button.key),
+    );
+  return [...header, ...footer].map((text) => truncateToWidth(text, width));
 };
 
 interface QuickProfiles {
@@ -108,12 +156,16 @@ interface QuickProfiles {
 const readAction = (
   ctx: ExtensionContext,
   adapters: RouterUIAdapters,
-  dimensions: { columns: number },
+  dimensions: Dimensions,
 ) => {
-  const wide = dimensions.columns >= WIDE_COLUMNS;
+  const position = () =>
+    panelPosition(adapters.layout?.get().panel, dimensions.columns, true);
+  const initial = position();
+  const targets = new MouseTargets();
   const usage = ctx.getContextUsage?.();
   return ctx.ui.custom<Exit>(
     (tui, theme, bindings, done) => {
+      dimensions.mouse = tui.mode === 'fullscreen';
       let active = true;
       let snapshot = adapters.getSnapshot();
       const unsubscribe = adapters.subscribe(() => {
@@ -123,6 +175,7 @@ const readAction = (
       const dispose = () => {
         if (!active) return;
         active = false;
+        targets.clear();
         unsubscribe();
         adapters.signal?.removeEventListener('abort', abort);
       };
@@ -136,7 +189,8 @@ const readAction = (
       if (adapters.signal?.aborted) queueMicrotask(abort);
       return {
         dispose,
-        invalidate: () => {},
+        invalidate: targets.clear,
+        handleMouse: targets.handle,
         handleInput: (input) => {
           if (
             matchesKey(input, 'escape') ||
@@ -157,103 +211,80 @@ const readAction = (
         },
         render: (width) => {
           dimensions.columns = tui.terminal.columns;
-          if (dimensions.columns >= WIDE_COLUMNS !== wide)
-            queueMicrotask(() => finish('resize'));
+          if (position() !== initial) queueMicrotask(() => finish('resize'));
           return renderPanel(
             snapshot,
             usage,
             width,
-            tui.terminal.rows,
-            wide,
+            tui.terminal.rows - (initial === 'side' ? 2 : 9),
+            dimensions.columns < WIDE_COLUMNS,
+            targets,
+            finish,
           ).map((line) => theme.fg('text', line));
         },
       };
     },
     {
-      overlay: wide,
-      overlayOptions: { anchor: 'top-right', width: 62, margin: 1 },
+      overlay: initial !== 'inline',
+      overlayOptions: panelOptions(initial, 62),
     },
   );
 };
 
-const choose = async <T extends string | undefined>(
+// Pi's ui.select does not forward mouse events. Fullscreen uses its TUI list directly.
+const pick = async (
   ctx: ExtensionContext,
   signal: AbortSignal | undefined,
+  mouse: boolean,
   title: string,
-  current: T | undefined,
-  values: readonly T[],
+  labels: string[],
 ) => {
-  const ordered = [
-    ...values.filter((value) => value === current),
-    ...values.filter((value) => value !== current),
-  ];
-  const options = ordered.map((value) => ({
-    value,
-    label: `${value ?? 'inherit'}${value === current ? ' (current)' : ''}`,
-  }));
-  if (!options.length) return;
-  const selection = await ctx.ui.select(
-    title,
-    options.map(({ label }) => label),
-    signal ? { signal } : undefined,
-  );
-  return signal?.aborted
-    ? undefined
-    : options.find(({ label }) => label === selection);
-};
-
-const changeControl = async (
-  ctx: ExtensionContext,
-  adapters: RouterUIAdapters,
-  snapshot: RouterUISnapshot,
-  action: 'm' | 'i',
-): Promise<boolean> => {
-  const current = snapshot.pendingControls ?? snapshot.controls;
-  let change: RouterUIControlChange;
-  if (action === 'm') {
-    const picked = await choose(
-      ctx,
-      adapters.signal,
-      'Router mode',
-      current.mode,
-      [undefined, ...ROUTER_MODES],
+  if (!labels.length || signal?.aborted) return;
+  if (!mouse)
+    return ctx.ui.select(title, labels, signal ? { signal } : undefined);
+  return ctx.ui.custom<string | undefined>((tui, theme, bindings, done) => {
+    const list = new SelectList(
+      labels.map((value) => ({ value, label: value })),
+      Math.max(1, Math.min(8, tui.terminal.rows - 11)),
+      {
+        selectedPrefix: (text) => theme.fg('accent', text),
+        selectedText: (text) => theme.fg('accent', text),
+        description: (text) => theme.fg('muted', text),
+        scrollInfo: (text) => theme.fg('dim', text),
+        noMatch: (text) => theme.fg('warning', text),
+      },
     );
-    if (!picked) return false;
-    change = { key: 'mode', before: current.mode, after: picked.value };
-  } else {
-    const picked = await choose(
-      ctx,
-      adapters.signal,
-      'Router pin',
-      current.pin,
-      ROUTER_PIN_VALUES.filter(
-        (tier) => tier === 'auto' || snapshot.eligible[tier],
-      ),
-    );
-    if (!picked) return false;
-    change = { key: 'pin', before: current.pin, after: picked.value };
-  }
-  if (change.before === change.after) return true;
-  const result = await adapters.applyControls({
-    profile: snapshot.profile,
-    action: 'apply',
-    changes: [change],
+    const close = () => done(undefined);
+    list.onSelect = (item) => done(item.value);
+    list.onCancel = close;
+    signal?.addEventListener('abort', close, { once: true });
+    return {
+      capturesViewportInput: true,
+      invalidate: () => list.invalidate(),
+      dispose: () => signal?.removeEventListener('abort', close),
+      handleInput: (input) => {
+        if (bindings.matches(input, 'app.interrupt')) close();
+        else list.handleInput(input);
+        tui.requestRender();
+      },
+      handleMouse: (event) => {
+        if (event.y === 0) {
+          if (event.button !== 'left') return;
+          if (event.type === 'click') close();
+          return { handled: true };
+        }
+        return list.handleMouse({
+          ...event,
+          y: event.y - 1,
+          height: event.height - 1,
+        });
+      },
+      render: (width) => [
+        theme.fg('accent', truncateToWidth(`×  ${title}`, width)),
+        ...list.render(width),
+      ],
+    };
   });
-  if (adapters.signal?.aborted) return true;
-  if (result !== 'applied') {
-    ctx.ui.notify(
-      'Router control changed or unavailable. Reopen /router.',
-      'warning',
-    );
-    return true;
-  }
-  ctx.ui.notify(
-    snapshot.controls[change.key] === change.after
-      ? `Router ${change.key} queue cleared`
-      : `Router ${change.key}: ${change.after ?? 'inherit'} · next user turn`,
-    'info',
-  );
-  return true;
 };
 
 /** The quick path changes at most one control; detailed editors stay command-addressable. */
@@ -262,7 +293,7 @@ export const openRouterQuickPanel = async (
   adapters: RouterUIAdapters,
   profiles: QuickProfiles,
 ): Promise<RouterUIView | undefined> => {
-  const dimensions = { columns: process.stdout.columns ?? 80 };
+  const dimensions = { columns: process.stdout.columns ?? 80, mouse: false };
   while (!adapters.signal?.aborted) {
     const action = await readAction(ctx, adapters, dimensions);
     if (adapters.signal?.aborted || action === 'close') return;
@@ -271,38 +302,47 @@ export const openRouterQuickPanel = async (
     if (action === 'resize') continue;
     const snapshot = adapters.getSnapshot();
     if (action === 'p') {
-      const picked = await choose(
-        ctx,
-        adapters.signal,
-        'Router profile',
-        snapshot.profile,
-        profiles.names(),
-      );
-      if (!picked) continue;
-      if (await profiles.select(picked.value))
-        ctx.ui.notify(`Router profile: ${picked.value}`, 'info');
-      return;
-    }
-    if (action === 'e') {
-      const effort = await choose(
-        ctx,
-        adapters.signal,
-        'Next-turn effort',
-        snapshot.runtime?.queuedEffort,
-        ['up', 'down', 'cancel'] as const,
-      );
-      if (!effort) continue;
-      if (adapters.runtimeActions?.setEffort(effort.value))
-        ctx.ui.notify(
-          effort.value === 'cancel'
-            ? 'One-shot effort cleared'
-            : `Effort ${effort.value} · next user turn`,
-          'info',
+      const names = profiles
+        .names()
+        .sort(
+          (a, b) =>
+            Number(b === snapshot.profile) - Number(a === snapshot.profile),
         );
-      else ctx.ui.notify('Next-turn effort unavailable.', 'warning');
+      const labels = names.map((name) =>
+        name === snapshot.profile ? `${name} (current)` : name,
+      );
+      const picked = await pick(
+        ctx,
+        adapters.signal,
+        dimensions.mouse,
+        'Router profile',
+        labels,
+      );
+      if (adapters.signal?.aborted) return;
+      const profile = picked ? names[labels.indexOf(picked)] : undefined;
+      if (!profile) continue;
+      if (await profiles.select(profile))
+        ctx.ui.notify(`Router profile: ${profile}`, 'info');
       return;
     }
-    if (await changeControl(ctx, adapters, snapshot, action)) return;
+    const field = { m: 'mode', i: 'pin', e: 'effort' } as const;
+    const choices = controlChoices(ctx, adapters, snapshot, field[action]).sort(
+      (a, b) => Number(b.current) - Number(a.current),
+    );
+    const labels = choices.map((option) =>
+      option.current ? `${option.label} (current)` : option.label,
+    );
+    const picked = await pick(
+      ctx,
+      adapters.signal,
+      dimensions.mouse,
+      action === 'e' ? 'Next-turn effort' : `Router ${field[action]}`,
+      labels,
+    );
+    const choice = picked ? choices[labels.indexOf(picked)] : undefined;
+    if (!choice) continue;
+    await choice.select();
+    return;
   }
-  return undefined;
+  return;
 };

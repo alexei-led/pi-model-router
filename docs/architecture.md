@@ -368,7 +368,8 @@ Applied inspector drafts activate at an owned user boundary: `before_agent_start
 | `ui/format.ts`           | Format money, time, percents, model names and tier bars. One source for every surface.                                                                       |
 | `ui/notices.ts`          | Build the model-change line, short decision reasons and the shared thinking messages.                                                                        |
 | `ui/output.ts`           | Draw multi-line command output as a session entry that stays out of model context.                                                                           |
-| `ui/quick.ts` | Open the Quick panel and queue one control through the existing transaction adapter. |
+| `ui/quick.ts`, `ui/dock.ts` | Render Quick and the fullscreen strip. Both use `ui/choices.ts` to queue a single control through the transaction adapter or the one-turn effort queue. |
+| `ui/layout.ts` | Resolve panel placement, map pointer events to rendered terminal cells and read the package version. |
 | `ui/inspector.ts`        | Render and operate the native Pi terminal inspector.                                                                                                         |
 | `types.ts`               | Define shared contracts.                                                                                                                                     |
 
@@ -376,8 +377,9 @@ Request preparation applies routing policy and uses provider-scoped coordination
 
 The Quick panel and detailed inspector read a sanitized presentation snapshot through one `/router`
 command family. `ui/presentation.ts` formats fixed local reasons, short glyph reasons and per-tier usage rows. `economics.ts` also reprices measured token counters on another model for the Usage estimate; a model without a positive tariff yields no estimate.
-It makes no advisor calls. The single-line widget and fallback footer status are mutually
-exclusive. Wide inspectors are floating right overlays, not transcript-reflowing sidebars; narrow custom screens replace the editor area while preserving the host footer and widgets. The host footer stays intact. Now, Routes, Classifier, Usage and Settings share one inspector interaction. Classifier and Settings share a compare-and-set control draft; Routes keeps a separate sparse-cell draft.
+It makes no advisor calls. The editor widget and keyed status are mutually exclusive.
+An inline panel temporarily replaces the editor. An overlay covers content without reflowing the transcript.
+Layout overrides live in branch state, not the routing draft. Pi owns the footer, editor and input dispatch. Now, Routes, Classifier, Usage and Settings share one inspector interaction. Classifier and Settings share a compare-and-set control draft; Routes keeps a separate sparse-cell draft.
 Recorded session cost is projected separately from retained-window history.
 Provider observations distinguish
 selected advice from attempted/actual generation and cannot affect routing or retries.

@@ -27,11 +27,15 @@ import {
 } from './state';
 import type {
   RouterConfig,
+  RouterLayout,
   RouterMode,
   RouterPersistedState,
   RouterPinByProfile,
   RouterRuntimeActions,
   RouterThinkingByProfile,
+  RouterUIAdapters,
+  RouterUIPreferences,
+  RouterUIView,
   RoutingDecision,
   RoutingEngine,
 } from './types';
@@ -103,6 +107,16 @@ const routerExtension = (pi: ExtensionAPI) => {
   let routerEnabled = false;
   let selectedProfile: string | undefined;
   let widgetEnabled = true;
+  let layout: Partial<RouterLayout> = {};
+  let drawer: NonNullable<RouterUIPreferences['drawer']> = {};
+  let drawerSignal: AbortSignal | undefined;
+  let drawerProfile: string | undefined;
+  const display = (): RouterLayout => ({
+    placement: widgetEnabled
+      ? (layout.placement ?? currentConfig.ui?.placement ?? 'below')
+      : 'status',
+    panel: layout.panel ?? currentConfig.ui?.panel ?? 'inline',
+  });
   let lastRegisteredModels = '';
   let disposeProvider: (() => void) | undefined;
   const pinnedTierByProfile: RouterPinByProfile = {};
@@ -274,10 +288,16 @@ const routerExtension = (pi: ExtensionAPI) => {
       debugEnabled = value;
     },
     get widgetEnabled() {
-      return widgetEnabled;
+      const placement = display().placement;
+      return placement === 'above' || placement === 'below';
     },
     set widgetEnabled(value: boolean) {
       widgetEnabled = value;
+      if (value && ['status', 'hidden'].includes(display().placement)) {
+        delete layout.placement;
+        if (['status', 'hidden'].includes(display().placement))
+          layout.placement = 'below';
+      }
     },
     get debugHistory() {
       return debugHistory;
@@ -358,6 +378,7 @@ const routerExtension = (pi: ExtensionAPI) => {
       thinkingByProfile,
       debugEnabled,
       widgetEnabled,
+      layout,
       debugHistory,
       lastDecision,
       lastNonRouterModel,
@@ -453,7 +474,30 @@ const routerExtension = (pi: ExtensionAPI) => {
     },
     syncPiThinkingLevel: setThinkingLevelInternally,
     updateStatus: (ctx: ExtensionContext) => {
-      updateRouterUIStrip(ctx, routerUI.adapters.getSnapshot(), {
+      const adapters = uiAdapters(ctx);
+      const snapshot = routerUI.adapters.getSnapshot();
+      const { placement } = display();
+      if (
+        drawerSignal !== adapters.signal ||
+        drawerProfile !== snapshot.profile ||
+        snapshot.lifecycle === 'off' ||
+        placement === 'hidden' ||
+        placement === 'status'
+      ) {
+        drawer = {};
+        drawerSignal = adapters.signal;
+        drawerProfile = snapshot.profile;
+      }
+      updateRouterUIStrip(ctx, snapshot, {
+        placement,
+        drawer,
+        adapters,
+        openQuick: () => {
+          if (!adapters.signal?.aborted && ownsContext(ctx))
+            void showUI(ctx, 'quick').catch(() =>
+              ctx.ui.notify('Reopen /router.', 'warning'),
+            );
+        },
         widgetEnabled,
         statusLine: currentConfig.ui?.statusLine,
       });
@@ -576,6 +620,33 @@ const routerExtension = (pi: ExtensionAPI) => {
     },
   };
 
+  const uiAdapters = (ctx: ExtensionContext): RouterUIAdapters => {
+    const { signal } = routerUI.adapters;
+    return {
+      ...routerUI.adapters,
+      runtimeActions: actions.runtimeActions(ctx),
+      layout: {
+        get: display,
+        set: (change) => {
+          if (signal?.aborted || !actions.isCurrentContext(ctx)) return;
+          const previous = layout;
+          const enabled = widgetEnabled;
+          layout = change === 'reset' ? {} : { ...layout, ...change };
+          if (change === 'reset' || change.placement) widgetEnabled = true;
+          if (!persistState()) {
+            layout = previous;
+            widgetEnabled = enabled;
+            ctx.ui.notify(
+              'Could not save router layout. No change applied.',
+              'error',
+            );
+          }
+          actions.updateStatus(ctx);
+        },
+      },
+    };
+  };
+
   actions.reloadConfig();
 
   const restoreBranchState = (
@@ -621,6 +692,7 @@ const routerExtension = (pi: ExtensionAPI) => {
     modeOverride = savedState?.modeOverride;
     debugEnabled = savedState?.debugEnabled ?? currentConfig.debug ?? false;
     widgetEnabled = savedState?.widgetEnabled ?? true;
+    layout = { ...savedState?.layout };
     accumulatedCost = savedState?.accumulatedCost ?? 0;
     debugHistory =
       savedState?.debugHistory
@@ -735,36 +807,44 @@ const routerExtension = (pi: ExtensionAPI) => {
 
   pi.registerEntryRenderer(ROUTER_OUTPUT_ENTRY, renderRouterOutput);
 
-  registerCommands(pi, runtimeState, actions, async (ctx, tab) => {
-    const adapters = {
-      ...routerUI.adapters,
-      runtimeActions: actions.runtimeActions(ctx),
-    };
-    const destination =
-      tab === 'quick' && ctx.mode === 'tui'
-        ? await openRouterQuickPanel(ctx, adapters, {
-            names: () => profileNames(currentConfig),
-            select: (profile) => actions.switchToRouterProfile(profile, ctx),
-          })
-        : tab === 'quick'
-          ? 'now'
-          : tab;
-    if (!destination || adapters.signal?.aborted) return;
-    const text = await openRouterInspector(ctx, adapters, destination);
-    if (!text) return;
-    if (ctx.mode === 'print') process.stderr.write(`${text}\n`);
-    else if (ctx.mode === 'json')
-      pi.sendMessage(
-        {
-          customType: 'router-inspector',
-          content: text,
-          display: true,
-          details: undefined,
-        },
-        { triggerTurn: false },
-      );
-    else ctx.ui.notify(text, 'info');
-  });
+  let openSignal: AbortSignal | undefined;
+  const showUI = async (ctx: ExtensionContext, tab: RouterUIView | 'quick') => {
+    const adapters = uiAdapters(ctx);
+    if (ctx.mode === 'tui') {
+      if (openSignal && !openSignal.aborted) return;
+      openSignal = adapters.signal;
+    }
+    try {
+      const destination =
+        tab === 'quick' && ctx.mode === 'tui'
+          ? await openRouterQuickPanel(ctx, adapters, {
+              names: () => profileNames(currentConfig),
+              select: (profile) => actions.switchToRouterProfile(profile, ctx),
+            })
+          : tab === 'quick'
+            ? 'now'
+            : tab;
+      if (!destination || adapters.signal?.aborted) return;
+      const text = await openRouterInspector(ctx, adapters, destination);
+      if (!text) return;
+      if (ctx.mode === 'print') process.stderr.write(`${text}\n`);
+      else if (ctx.mode === 'json')
+        pi.sendMessage(
+          {
+            customType: 'router-inspector',
+            content: text,
+            display: true,
+            details: undefined,
+          },
+          { triggerTurn: false },
+        );
+      else ctx.ui.notify(text, 'info');
+    } finally {
+      if (ctx.mode === 'tui' && openSignal === adapters.signal)
+        openSignal = undefined;
+    }
+  };
+  registerCommands(pi, runtimeState, actions, showUI);
 
   const activatePendingAtUserBoundary = async (
     ctx: ExtensionContext,

@@ -2,6 +2,7 @@ import type { ExtensionContext, Theme } from '@earendil-works/pi-coding-agent';
 import type { TUI } from '@earendil-works/pi-tui';
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { describe, expect, it, vi } from 'vitest';
+import { clickLabel, pointer } from '../test/mouse';
 import type {
   RouterUIAdapters,
   RouterUIControls,
@@ -105,7 +106,14 @@ const fixture = () => {
   } as unknown as TUI;
   const done = vi.fn();
   const draft = new RouterUIDraft(adapters);
-  const panel = new RouterUIInspector(tui, theme, adapters, draft, done, false);
+  const panel = new RouterUIInspector(
+    tui,
+    theme,
+    adapters,
+    draft,
+    done,
+    'inline',
+  );
   return {
     adapters,
     update,
@@ -408,7 +416,7 @@ describe('ui/inspector.ts', () => {
       { ...f.adapters, signal: controller.signal },
       f.draft,
       f.done,
-      false,
+      'inline',
     );
     controller.abort();
     panel.dispose();
@@ -573,6 +581,10 @@ describe('ui/inspector.ts', () => {
     const before = f.panel.render(40).join('\n');
     f.panel.handleInput('\x1b[6~');
     expect(f.panel.render(40).join('\n')).not.toBe(before);
+    f.adapters.layout = {
+      get: () => ({ panel: 'side', placement: 'below' }),
+      set: vi.fn(),
+    };
     Object.assign(f.tui.terminal, { columns: 120 });
     f.panel.render(56);
     await Promise.resolve();
@@ -611,6 +623,10 @@ describe('ui/inspector.ts', () => {
   it('entry uses the custom completion callback and corrects initial wide layout from the real TUI', async () => {
     const f = fixture();
     f.panel.dispose();
+    f.adapters.layout = {
+      get: () => ({ panel: 'side', placement: 'below' }),
+      set: vi.fn(),
+    };
     Object.assign(f.tui.terminal, { columns: 120 });
     const layouts: boolean[] = [];
     type Factory = (
@@ -728,6 +744,26 @@ describe('native editable route cells in Routes', () => {
     return pages.join('\n');
   };
 
+  it('keeps the selected result visible in short inline panels and owns paging keys', () => {
+    const f = fixture();
+    expect(f.panel.capturesViewportInput).toBe(true);
+    Object.assign(f.tui.terminal, { rows: 18, columns: 120 });
+    f.update({
+      routeCells,
+      chatModels: Array.from({ length: 12 }, (_, i) => ({
+        model: `test/option-${i}`,
+        name: 'Example',
+        efforts: ['low'],
+      })),
+    });
+    openRoutes(f.panel);
+    for (const key of ['\t', '\r', '\t']) f.panel.handleInput(key);
+    for (let i = 0; i < 12; i++) {
+      expect(f.panel.render(120).join('\n')).toContain(`→ test/option-${i}`);
+      f.panel.handleInput('\x1b[B');
+    }
+    f.panel.dispose();
+  });
   it('provides a searchable physical model picker and supported cell-effort selector', async () => {
     const f = fixture();
     f.update({ routeCells, chatModels });
@@ -811,7 +847,7 @@ describe('native editable route cells in Routes', () => {
         f.adapters,
         f.draft,
         f.done,
-        columns >= 100,
+        columns >= 100 ? 'side' : 'inline',
       );
       openRoutes(panel);
       const fg = vi.spyOn(f.theme, 'fg');
@@ -950,7 +986,7 @@ describe('read-only activity routes in Routes', () => {
         f.adapters,
         f.draft,
         f.done,
-        wide,
+        wide ? 'side' : 'inline',
       );
       openAdvanced(panel);
       const collapsed = readPages(panel, width);
@@ -1330,7 +1366,7 @@ it.each([32, 56, 120])(
       f.adapters,
       f.draft,
       f.done,
-      wide,
+      wide ? 'side' : 'inline',
     );
     snapshot.mockClear();
     const render = () => {
@@ -1392,4 +1428,30 @@ it('keeps a failed effort action out of the draft and hides host errors', () => 
   expect(f.draft.dirty()).toEqual([]);
   expect(f.adapters.applyControls).not.toHaveBeenCalled();
   f.panel.dispose();
+});
+
+it('switches tabs, scrolls and previews layout without applying a routing draft', () => {
+  const f = fixture();
+  const set = vi.fn();
+  f.adapters.layout = {
+    get: () => ({ placement: 'below', panel: 'inline' }),
+    set,
+  };
+  f.draft.draft.pin = 'high';
+  clickLabel(f.panel, 80, 'Settings');
+  clickLabel(f.panel, 45, 'Strip:below');
+  expect(set).toHaveBeenLastCalledWith({ placement: 'above' });
+  f.panel.handleInput('l');
+  expect(set).toHaveBeenLastCalledWith({ panel: 'side' });
+  f.panel.handleInput('0');
+  expect(set).toHaveBeenLastCalledWith('reset');
+  expect(f.draft.draft.pin).toBe('high');
+  expect(f.adapters.applyControls).not.toHaveBeenCalled();
+  clickLabel(f.panel, 45, '5/5 Settings');
+  expect(f.panel.currentTab()).toBe('now');
+  expect(
+    f.panel.handleMouse({ ...pointer(0, 3, 'wheel'), wheelDelta: 1 }),
+  ).toEqual({ handled: true });
+  clickLabel(f.panel, 45, 'Esc ×');
+  expect(f.done).toHaveBeenCalledWith('close');
 });

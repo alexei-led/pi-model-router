@@ -63,8 +63,10 @@ Start your prompt with `morethink` or `lessthink` to move one supported effort l
 ## Inspect routing in Pi
 
 Run **`/router`** for a Quick panel with profile, mode and pin pickers. The
-one-line strip shows the actual model and effort. `/router details` opens the
-full inspector; `/router status` gives short text.
+strip below the editor shows the actual model and effort. In fullscreen Pi,
+click a ▾ to change one setting, or click the model for Quick. Use
+`/router settings` to move the strip or change the panel layout.
+`/router details` opens the inspector; `/router status` gives short text.
 
 [Quick panel and advanced controls](docs/user-guide.md#native-inspector) · [Classifier setup](docs/classifier-advisor.md)
 

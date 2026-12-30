@@ -15,6 +15,7 @@ import {
   isAdvisorOutcome,
   isRoutingReasonCode,
 } from './types';
+import { routerDock } from './ui/dock';
 import {
   clock,
   decisionLabel,
@@ -25,6 +26,7 @@ import {
   tierMeter,
   usdFine,
 } from './ui/format';
+import { WIDE_COLUMNS } from './ui/layout';
 import { controlLabel } from './ui/notices';
 import {
   pendingSummary,
@@ -371,17 +373,17 @@ export const updateRouterUIStrip = (
   const core = route
     ? routeCore(route, preferences.statusLine)
     : `Router · ${snapshot.profile}`;
-  if (snapshot.lifecycle === 'off') {
+  if (snapshot.lifecycle === 'off' || preferences.placement === 'hidden') {
     ctx.ui.setStatus('router', undefined);
     ctx.ui.setWidget('router', undefined);
     return;
   }
-  if (!preferences.widgetEnabled) {
+  if (!preferences.widgetEnabled || preferences.placement === 'status') {
     ctx.ui.setWidget('router', undefined);
     const fault =
       route?.modelMismatch ||
       ['fallback', 'timeout', 'budget', 'failed'].includes(snapshot.lifecycle);
-    const columns = process.stdout.columns ?? 80;
+
     ctx.ui.setStatus(
       'router',
       ctx.ui.theme.fg(
@@ -395,7 +397,7 @@ export const updateRouterUIStrip = (
             },
             ...(route?.activity ? [{ text: route.activity, priority: 2 }] : []),
           ],
-          Math.max(1, Math.min(columns, STATUS_COLUMNS)),
+          STATUS_COLUMNS,
         ),
       ),
     );
@@ -410,27 +412,61 @@ export const updateRouterUIStrip = (
     snapshot.reason === 'escalation' ||
     snapshot.runtime?.lastEngine?.result.reason === 'intercom-cost';
   const marker = `${pending ? '⏵ ' : ''}${reason.startsWith('!') ? '! ' : ''}`;
-  ctx.ui.setWidget('router', (_tui, theme) => ({
-    invalidate: () => {},
-    render: (width: number): string[] => [
-      theme.fg(
-        pending && tone !== 'error' ? 'warning' : tone,
-        fitParts(
-          [
-            { text: `${marker}${core}`, priority: 0 },
-            { text: snapshot.mode.mode, priority: 3 },
-            ...(snapshot.controls.pin === 'auto'
-              ? []
-              : [{ text: `pin ${snapshot.controls.pin}`, priority: 2 }]),
-            ...(pending ? [{ text: `next: ${pending}`, priority: 1 }] : []),
-            ...(urgent
-              ? [{ text: reason.replace(/^! /u, ''), priority: 4 }]
-              : []),
-            { text: '/router', priority: 5 },
-          ],
-          Math.max(1, width),
-        ),
-      ),
-    ],
-  }));
+  const above = preferences.placement === 'above';
+  ctx.ui.setWidget(
+    'router',
+    (tui, theme) => {
+      const plain = {
+        invalidate: () => {},
+        render: (width: number): string[] => [
+          theme.fg(
+            pending && tone !== 'error' ? 'warning' : tone,
+            fitParts(
+              [
+                { text: `${marker}${core}`, priority: 0 },
+                { text: snapshot.mode.mode, priority: 3 },
+                ...(snapshot.controls.pin === 'auto'
+                  ? []
+                  : [{ text: `pin ${snapshot.controls.pin}`, priority: 2 }]),
+                ...(pending ? [{ text: `next: ${pending}`, priority: 1 }] : []),
+                ...(urgent
+                  ? [{ text: reason.replace(/^! /u, ''), priority: 4 }]
+                  : []),
+                { text: '/router', priority: 5 },
+              ],
+              Math.max(1, width),
+            ),
+          ),
+        ],
+      };
+      if (preferences.adapters && preferences.openQuick) {
+        const ink = pending && tone !== 'error' ? 'warning' : tone;
+        return routerDock(
+          ctx,
+          tui,
+          theme,
+          snapshot,
+          preferences.adapters,
+          preferences.openQuick,
+          above,
+          (width) => {
+            const label = width < WIDE_COLUMNS && !route ? 'Router' : core;
+            const parts: StripPart[] = [
+              { text: `${marker}${label}`, priority: 0 },
+            ];
+            if (pending) parts.push({ text: `next: ${pending}`, priority: 1 });
+            if (urgent)
+              parts.push({ text: reason.replace(/^! /u, ''), priority: 2 });
+            if (width >= WIDE_COLUMNS)
+              parts.push({ text: '/router', priority: 3 });
+            return theme.fg(ink, fitParts(parts, width));
+          },
+          plain.render,
+          preferences.drawer,
+        );
+      }
+      return plain;
+    },
+    { placement: above ? 'aboveEditor' : 'belowEditor' },
+  );
 };

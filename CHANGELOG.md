@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.30.0] - 2026-12-30
+
+### Summary
+
+Keep the route below the editor and change common settings without covering the conversation.
+
+### Changes
+
+- In fullscreen Pi, click the route to open Quick or use the strip’s mode, pin and next-turn effort menus. Keyboard controls remain available in both terminal modes.
+- Choose a strip above or below the editor, a footer status or no strip. Use inline, side, bottom or automatic panel placement. Below 100 columns the panels stay inline and Quick omits the charts.
+- Open `/router settings` to preview the layout and save it for the session branch. Quick and the inspector show the installed version when space permits.
+
+### Upgrade
+
+Restart Pi or run `/reload`. No file migration is required. New defaults are `ui.placement: "below"` and `ui.panel: "inline"`. To keep the previous placement, use `"above"` and `"side"`. Sessions that switched to footer status keep that preference.
+
+[Full changelog](https://github.com/alexei-led/pi-model-router/compare/v0.29.0...v0.30.0)
+
 ## [0.29.0] - 2026-12-29
 
 ### Summary
