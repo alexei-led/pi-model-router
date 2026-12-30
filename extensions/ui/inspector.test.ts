@@ -744,6 +744,26 @@ describe('native editable route cells in Routes', () => {
     return pages.join('\n');
   };
 
+  it('keeps the selected result visible in short inline panels and owns paging keys', () => {
+    const f = fixture();
+    expect(f.panel.capturesViewportInput).toBe(true);
+    Object.assign(f.tui.terminal, { rows: 18, columns: 120 });
+    f.update({
+      routeCells,
+      chatModels: Array.from({ length: 12 }, (_, i) => ({
+        model: `test/option-${i}`,
+        name: 'Example',
+        efforts: ['low'],
+      })),
+    });
+    openRoutes(f.panel);
+    for (const key of ['\t', '\r', '\t']) f.panel.handleInput(key);
+    for (let i = 0; i < 12; i++) {
+      expect(f.panel.render(120).join('\n')).toContain(`→ test/option-${i}`);
+      f.panel.handleInput('\x1b[B');
+    }
+    f.panel.dispose();
+  });
   it('provides a searchable physical model picker and supported cell-effort selector', async () => {
     const f = fixture();
     f.update({ routeCells, chatModels });

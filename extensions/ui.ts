@@ -416,35 +416,7 @@ export const updateRouterUIStrip = (
   ctx.ui.setWidget(
     'router',
     (tui, theme) => {
-      if (
-        tui.mode === 'fullscreen' &&
-        preferences.adapters &&
-        preferences.openQuick
-      ) {
-        const ink = pending && tone !== 'error' ? 'warning' : tone;
-        return routerDock(
-          ctx,
-          tui,
-          theme,
-          snapshot,
-          preferences.adapters,
-          preferences.openQuick,
-          above,
-          (width) => {
-            const label = width < WIDE_COLUMNS && !route ? 'Router' : core;
-            const parts: StripPart[] = [
-              { text: `${marker}${label}`, priority: 0 },
-            ];
-            if (pending) parts.push({ text: `next: ${pending}`, priority: 1 });
-            if (urgent)
-              parts.push({ text: reason.replace(/^! /u, ''), priority: 2 });
-            if (width >= WIDE_COLUMNS)
-              parts.push({ text: '/router', priority: 3 });
-            return theme.fg(ink, fitParts(parts, width));
-          },
-        );
-      }
-      return {
+      const plain = {
         invalidate: () => {},
         render: (width: number): string[] => [
           theme.fg(
@@ -467,6 +439,33 @@ export const updateRouterUIStrip = (
           ),
         ],
       };
+      if (preferences.adapters && preferences.openQuick) {
+        const ink = pending && tone !== 'error' ? 'warning' : tone;
+        return routerDock(
+          ctx,
+          tui,
+          theme,
+          snapshot,
+          preferences.adapters,
+          preferences.openQuick,
+          above,
+          (width) => {
+            const label = width < WIDE_COLUMNS && !route ? 'Router' : core;
+            const parts: StripPart[] = [
+              { text: `${marker}${label}`, priority: 0 },
+            ];
+            if (pending) parts.push({ text: `next: ${pending}`, priority: 1 });
+            if (urgent)
+              parts.push({ text: reason.replace(/^! /u, ''), priority: 2 });
+            if (width >= WIDE_COLUMNS)
+              parts.push({ text: '/router', priority: 3 });
+            return theme.fg(ink, fitParts(parts, width));
+          },
+          plain.render,
+          preferences.drawer,
+        );
+      }
+      return plain;
     },
     { placement: above ? 'aboveEditor' : 'belowEditor' },
   );

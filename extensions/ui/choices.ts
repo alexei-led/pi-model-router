@@ -5,9 +5,8 @@ import {
   type RouterUIAdapters,
   type RouterUIControlChange,
   type RouterUISnapshot,
+  type StripControl,
 } from '../types';
-
-export type Control = 'mode' | 'pin' | 'effort';
 
 const apply = async (
   ctx: ExtensionContext,
@@ -42,7 +41,7 @@ export const controlChoices = (
   ctx: ExtensionContext,
   adapters: RouterUIAdapters,
   s: RouterUISnapshot,
-  control: Control,
+  control: StripControl,
 ) => {
   const current = s.pendingControls ?? s.controls;
   if (control === 'mode')

@@ -587,6 +587,7 @@ export class RouterUIDraft {
 /** No listeners or rendering outside the custom interaction. */
 export class RouterUIInspector implements Component {
   focused = false;
+  readonly capturesViewportInput = true;
   private readonly mouse = new MouseTargets();
   private tab = 0;
   advanced = false;
@@ -815,9 +816,13 @@ export class RouterUIInspector implements Component {
         cell.activity === this.routeCellSelection.activity &&
         cell.tier === this.routeCellSelection.tier,
     );
+  private selectedItemLine: string | undefined;
   private routeSelectTheme = () => ({
     selectedPrefix: (text: string) => this.theme.fg('accent', text),
-    selectedText: (text: string) => this.theme.fg('accent', text),
+    selectedText: (text: string) => {
+      this.selectedItemLine = this.theme.fg('accent', text);
+      return this.selectedItemLine;
+    },
     description: (text: string) => this.theme.fg('muted', text),
     scrollInfo: (text: string) => this.theme.fg('dim', text),
     noMatch: (text: string) => this.theme.fg('warning', text),
@@ -1716,7 +1721,7 @@ export class RouterUIInspector implements Component {
     return lines;
   };
   render = (width: number): string[] => {
-    this.mouse.clear();
+    this.mouse.beginFrame();
     if (
       panelPosition(
         this.adapters.layout?.get().panel,
@@ -1743,10 +1748,13 @@ export class RouterUIInspector implements Component {
       this.theme.fg(selected ? 'accent' : 'muted', text);
     const header = height >= 7 ? this.header(w, framed) : [];
     const footer = this.footer(w, fields.length, actions, color);
+    this.selectedItemLine = undefined;
     const body = this.diagnostic
       ? []
       : this.routesOpen
-        ? this.routeContent(w).flatMap((line) => wrapTextWithAnsi(line, w))
+        ? this.routeContent(w).flatMap((line) =>
+            this.routeModal ? [line] : wrapTextWithAnsi(line, w),
+          )
         : this.editor
             .dirty()
             .flatMap((change) =>
@@ -1799,13 +1807,25 @@ export class RouterUIInspector implements Component {
         ),
       );
     }
+    // Keep the clickable header aligned; drop help before hiding a row.
+    if (height >= 7 && header.length + footer.length >= height) footer.pop();
+    if (height === 1 && this.routeModal) footer.length = 0;
     if (height >= 7)
       height = Math.min(height, header.length + body.length + footer.length);
     const bodyHeight = Math.max(1, height - header.length - footer.length);
     this.pageStep = Math.min(bodyHeight, 5);
     this.scroll = Math.min(this.scroll, Math.max(0, body.length - bodyHeight));
-    // Keep focused controls visible without resetting manually scrolled read-only content.
-    if (!this.routesOpen && this.focus > 0 && this.focus <= fields.length) {
+    // In short inline views, keep the search cursor or selected result visible.
+    if (this.routeModal) {
+      const search = this.routeModal === 'models' && this.routeSearchFocused;
+      selectedStart = search
+        ? 2
+        : Math.max(0, body.indexOf(this.selectedItemLine ?? ''));
+    }
+    if (
+      this.routeModal ||
+      (!this.routesOpen && this.focus > 0 && this.focus <= fields.length)
+    ) {
       if (selectedStart < this.scroll) this.scroll = selectedStart;
       if (selectedStart + selectedHeight > this.scroll + bodyHeight)
         this.scroll = Math.max(0, selectedStart + selectedHeight - bodyHeight);
@@ -1892,7 +1912,7 @@ export const openRouterInspector = async (
           return component;
         },
         {
-          // Narrow uses Pi's custom screen; resize reopens preserving the shared draft.
+          // Inline replaces the editor. Layout changes reopen with the shared draft.
           overlay: position !== 'inline',
           overlayOptions: () => panelOptions(position, 56),
         },

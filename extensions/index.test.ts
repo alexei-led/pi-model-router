@@ -1797,6 +1797,12 @@ describe('index.ts (orchestrator)', () => {
       expect(display().get().placement).toBe('hidden');
       display().set('reset');
       expect(s.snapshot().layout).toBeUndefined();
+      s.state.currentConfig.ui = { statusLine: 'compact', placement: 'above' };
+      display().set({ placement: 'status' });
+      await s.run('widget');
+      expect(display().get().placement).toBe('above');
+      expect(s.snapshot().layout).toBeUndefined();
+      delete s.state.currentConfig.ui;
       await s.visit(saved);
       expect(display().get()).toEqual({ placement: 'below', panel: 'inline' });
     } finally {

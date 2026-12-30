@@ -34,6 +34,7 @@ import type {
   RouterRuntimeActions,
   RouterThinkingByProfile,
   RouterUIAdapters,
+  RouterUIPreferences,
   RouterUIView,
   RoutingDecision,
   RoutingEngine,
@@ -107,6 +108,9 @@ const routerExtension = (pi: ExtensionAPI) => {
   let selectedProfile: string | undefined;
   let widgetEnabled = true;
   let layout: Partial<RouterLayout> = {};
+  let drawer: NonNullable<RouterUIPreferences['drawer']> = {};
+  let drawerSignal: AbortSignal | undefined;
+  let drawerProfile: string | undefined;
   const display = (): RouterLayout => ({
     placement: widgetEnabled
       ? (layout.placement ?? currentConfig.ui?.placement ?? 'below')
@@ -289,8 +293,11 @@ const routerExtension = (pi: ExtensionAPI) => {
     },
     set widgetEnabled(value: boolean) {
       widgetEnabled = value;
-      if (value && ['status', 'hidden'].includes(display().placement))
-        layout = { ...layout, placement: 'below' };
+      if (value && ['status', 'hidden'].includes(display().placement)) {
+        delete layout.placement;
+        if (['status', 'hidden'].includes(display().placement))
+          layout.placement = 'below';
+      }
     },
     get debugHistory() {
       return debugHistory;
@@ -468,8 +475,22 @@ const routerExtension = (pi: ExtensionAPI) => {
     syncPiThinkingLevel: setThinkingLevelInternally,
     updateStatus: (ctx: ExtensionContext) => {
       const adapters = uiAdapters(ctx);
-      updateRouterUIStrip(ctx, routerUI.adapters.getSnapshot(), {
-        placement: display().placement,
+      const snapshot = routerUI.adapters.getSnapshot();
+      const { placement } = display();
+      if (
+        drawerSignal !== adapters.signal ||
+        drawerProfile !== snapshot.profile ||
+        snapshot.lifecycle === 'off' ||
+        placement === 'hidden' ||
+        placement === 'status'
+      ) {
+        drawer = {};
+        drawerSignal = adapters.signal;
+        drawerProfile = snapshot.profile;
+      }
+      updateRouterUIStrip(ctx, snapshot, {
+        placement,
+        drawer,
         adapters,
         openQuick: () => {
           if (!adapters.signal?.aborted && ownsContext(ctx))

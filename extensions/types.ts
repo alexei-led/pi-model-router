@@ -947,7 +947,9 @@ export interface RouterUIAdapters {
   signal?: AbortSignal | undefined;
 }
 
+export type StripControl = 'mode' | 'pin' | 'effort';
 export interface RouterUIPreferences {
+  drawer?: { active?: StripControl | undefined };
   placement?: StripPlacement;
   adapters?: RouterUIAdapters;
   openQuick?: () => void;

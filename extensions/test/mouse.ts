@@ -32,6 +32,8 @@ export const clickLabel = (
   const x = visibleWidth(line.slice(0, line.indexOf(label)));
   if (!component.handleMouse(pointer(x, y))?.handled)
     throw new Error(`Missed ${label} at ${x},${y}`);
+  // A loader or streaming agent can repaint between the press and release.
+  component.render(width);
   component.handleMouse(pointer(x, y, 'release'));
   component.handleMouse(pointer(x, y, 'click'));
 };

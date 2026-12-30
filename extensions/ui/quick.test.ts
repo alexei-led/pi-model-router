@@ -121,6 +121,7 @@ const setup = (state = snapshot) => {
     names: () => ['alt', 'demo'],
     select: vi.fn(async () => true),
   };
+  const drawer = {};
   const open = () => openRouterQuickPanel(ctx, adapters, profiles);
   const key = (key: string) => required(component).handleInput?.(key);
   const render = (width: number) => required(component).render(width);
@@ -137,10 +138,14 @@ const setup = (state = snapshot) => {
     profiles,
     component: () => required(component),
     widget: (placement: 'above' | 'below' | 'hidden' | 'status' = 'below') => {
-      Object.assign(tui, { mode: 'fullscreen' });
+      Object.assign(tui, {
+        mode: 'fullscreen',
+        getFocusedComponent: () => ({ getText: () => '', setText: vi.fn() }),
+      });
       const openQuick = vi.fn();
       updateRouterUIStrip(ctx, state, {
         placement,
+        drawer,
         adapters,
         openQuick,
         widgetEnabled: true,
@@ -316,6 +321,37 @@ describe('responsive surface controls', () => {
       expect(dock.handleMouse?.(pointer(0, 0))).toBeUndefined();
     },
   );
+  it('keeps the open menu across status refreshes, not when the toggle disappears', () => {
+    const s = setup();
+    const { dock } = s.widget('above');
+    clickLabel(dock, 60, 'Pin▾');
+    dock.dispose?.();
+    const refreshed = s.widget('above').dock;
+    expect(refreshed.render(60)[0]).toContain('•auto');
+    expect(refreshed.render(12)).toHaveLength(1);
+    expect(refreshed.render(60)).toHaveLength(1);
+    clickLabel(refreshed, 60, 'Pin▾');
+    Object.assign(s.tui, { mode: 'regular' });
+    expect(refreshed.render(60)).toHaveLength(1);
+    expect(refreshed.render(60)[0]).not.toContain('▾');
+    expect(refreshed.handleMouse?.(pointer(1, 0))).toBeUndefined();
+    Object.assign(s.tui, { mode: 'fullscreen' });
+    expect(refreshed.render(60)[0]).toContain('Pin▾');
+  });
+  it('does not replace a native dialog or apply a stale chip after resize', () => {
+    const s = setup();
+    const { dock, openQuick } = s.widget();
+    Object.assign(s.tui, {
+      getFocusedComponent: () => ({ handleInput: vi.fn() }),
+    });
+    clickLabel(dock, 60, 'Large');
+    expect(openQuick).not.toHaveBeenCalled();
+    const x = required(dock.render(60)[0]).indexOf('Pin▾');
+    dock.handleMouse?.(pointer(x, 0));
+    dock.render(24);
+    dock.handleMouse?.(pointer(x, 0, 'click'));
+    expect(dock.render(60)).toHaveLength(1);
+  });
   it('clears both surfaces when hidden; status leaves just the footer', () => {
     const s = setup();
     s.widget('hidden');

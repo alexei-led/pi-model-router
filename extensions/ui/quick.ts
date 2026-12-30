@@ -108,7 +108,7 @@ const renderPanel = (
   targets: MouseTargets,
   finish: (action: Exit) => void,
 ) => {
-  targets.clear();
+  targets.beginFrame();
   const available =
     s.lifecycle === 'off'
       ? (['p', 'u', 'd', 'close'] as const)
@@ -175,6 +175,7 @@ const readAction = (
       const dispose = () => {
         if (!active) return;
         active = false;
+        targets.clear();
         unsubscribe();
         adapters.signal?.removeEventListener('abort', abort);
       };
