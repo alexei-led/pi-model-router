@@ -119,7 +119,7 @@ export const ACTIVITY_PRESETS = {
   Record<RouterActivity, PresetRow>
 >;
 
-/** The new example ladder; matching does not rewrite generic declarations. */
+/** The current example ladder; matching does not rewrite generic declarations. */
 const OPENAI_DEFAULT_LADDER = {
   micro: [LUNA, 'off'],
   low: [LUNA, 'high'],
@@ -162,7 +162,9 @@ export const isOpenAIDefaultLadder = (profile: RouterProfile): boolean =>
     return (
       !route ||
       (parseCanonicalModelRef(route.model).modelId === id &&
-        route.thinking === thinking)
+        (route.thinking === thinking ||
+          // The previous example used Sol/high. Keep its balanced pair intact.
+          (tier === 'high' && route.thinking === 'high')))
     );
   });
 

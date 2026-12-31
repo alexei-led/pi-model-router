@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Preserve creator-selected non-router models (#39), while restoring an enabled router profile when Pi resumes its physical reply. An SDK creator choosing that same reply model on the old branch is ambiguous; see the user guide.
-- Use less effort in built-in high routes: balanced uses Sol/medium or Opus/medium, and quality prefers high effort. OpenAI cost uses Terra/xhigh for hard work and keeps Terra/medium for explore, docs and ops. Explicit routes are unchanged.
+- Use less effort in built-in high routes: balanced uses Sol/medium or Opus/medium, and quality prefers high effort. OpenAI cost uses Terra/xhigh for hard work and keeps Terra/medium for explore, docs and ops. The previous OpenAI example ladder gets these mode preferences without changing its declared balanced Sol/high route.
 
 ## [0.30.0] - 2026-12-30
 

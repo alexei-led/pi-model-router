@@ -41,12 +41,12 @@ transform. They apply only to default-owned cells:
 - Recognized OpenAI built-in activity cells receive the new preferences on reload.
 - Generic cells receive them only with `activityPreset: "auto"` and a homogeneous
   profile whose entire configured generic ladder matches the balanced example
-  above, after alias resolution. Partial matching ladders are supported; they
-  can introduce a preferred model not named in another tier.
-- Generic declarations are not rewritten. An old/custom ladder keeps its
-  generic mode transform. If your otherwise matching ladder still declares
-  Sol/high in the high tier, change it to Sol/medium to adopt the new generic
-  mode preferences. Explicit activity cells, including thinking-only
+  above, after alias resolution. The previous example with Sol/high in the
+  high tier also matches, and keeps Sol/high in balanced. Partial matching
+  ladders are supported; they can introduce a preferred model not named in
+  another tier.
+- Generic declarations are not rewritten. Other custom ladders keep their
+  generic mode transform. Explicit activity cells, including thinking-only
   cells, never receive built-in mode alternatives. `null` uses the generic cell.
   Session cell edits remove built-in alternatives from that cell.
 - `activityPreset: "off"` disables all automatic activity/mode defaults,

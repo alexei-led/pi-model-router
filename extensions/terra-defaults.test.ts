@@ -91,6 +91,33 @@ it.each(['openai', 'openai-codex', 'openai-personal', 'openai-work', 'custom'])(
   },
 );
 
+it.each([
+  ['balanced', 'high', 'gpt-6.2-sol', 'high'],
+  ['cost', 'high', 'gpt-6.1-terra', 'xhigh'],
+  ['quality', 'high', 'gpt-6.2-sol', 'high'],
+  ['cost', 'medium', 'gpt-6.1-terra', 'medium'],
+  ['quality', 'medium', 'gpt-6.2-sol', 'medium'],
+] as const)(
+  'keeps %s %s preferences for the previous example ladder',
+  (mode, tier, modelId, effort) => {
+    const original = ladder('scope');
+    const profile = required(
+      normalizeConfig({
+        profiles: {
+          p: { ...original, high: { ...original.high, thinking: 'high' } },
+        },
+      }).config.profiles.p,
+    );
+    const pair = required(
+      buildRouteMatrix(profile, find, false, 0, undefined, false, undefined, {
+        mode,
+        budgetExceeded: false,
+      }).plans.find((plan) => plan.tier === tier && !plan.cell),
+    ).attempts[0];
+    expect(pair).toMatchObject({ model: `scope/${modelId}`, thinking: effort });
+  },
+);
+
 it('resolves aliased default ladders and ignores raw attempts to inject internal mode metadata', () => {
   const profile = required(
     normalizeConfig({
