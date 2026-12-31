@@ -31,43 +31,43 @@ export const ACTIVITY_PRESETS = {
       [LUNA, 'low'],
       [LUNA, 'high'],
       [TERRA, 'high'],
-      [ASTRA, 'high'],
+      [SOL, 'medium'],
     ],
     debug: [
       [LUNA, 'medium'],
       [LUNA, 'high'],
       [TERRA, 'medium'],
-      [SOL, 'xhigh'],
+      [SOL, 'medium'],
     ],
     explore: [
       [LUNA, 'low'],
       [LUNA, 'high'],
       [TERRA, 'medium'],
-      [SOL, 'high'],
+      [SOL, 'medium'],
     ],
     plan: [
       [LUNA, 'medium'],
       [LUNA, 'high'],
       [SOL, 'medium'],
-      [SOL, 'xhigh'],
+      [SOL, 'medium'],
     ],
     review: [
       [LUNA, 'medium'],
       [LUNA, 'high'],
       [SOL, 'medium'],
-      [SOL, 'xhigh'],
+      [SOL, 'medium'],
     ],
     ops: [
       [LUNA, 'low'],
       [LUNA, 'high'],
       [TERRA, 'medium'],
-      [SOL, 'high'],
+      [SOL, 'medium'],
     ],
     docs: [
       [LUNA, 'low'],
       [LUNA, 'high'],
       [TERRA, 'medium'],
-      [SOL, 'high'],
+      [SOL, 'medium'],
     ],
   },
   anthropic: {
@@ -75,13 +75,13 @@ export const ACTIVITY_PRESETS = {
       [HAIKU, 'medium'],
       [SONNET, 'high'],
       [SONNET, 'high'],
-      [OPUS, 'high'],
+      [OPUS, 'medium'],
     ],
     debug: [
       [HAIKU, 'high'],
       [SONNET, 'high'],
       [SONNET, 'medium'],
-      [OPUS, 'xhigh'],
+      [OPUS, 'medium'],
     ],
     explore: [
       [HAIKU, 'medium'],
@@ -93,19 +93,19 @@ export const ACTIVITY_PRESETS = {
       [HAIKU, 'high'],
       [SONNET, 'high'],
       [SONNET, 'medium'],
-      [OPUS, 'xhigh'],
+      [OPUS, 'medium'],
     ],
     review: [
       [HAIKU, 'high'],
       [SONNET, 'high'],
       [OPUS, 'medium'],
-      [OPUS, 'xhigh'],
+      [OPUS, 'medium'],
     ],
     ops: [
       [HAIKU, 'medium'],
       [HAIKU, 'high'],
       [HAIKU, 'high'],
-      [OPUS, 'high'],
+      [OPUS, 'medium'],
     ],
     docs: [
       [HAIKU, 'medium'],
@@ -124,7 +124,7 @@ const OPENAI_DEFAULT_LADDER = {
   micro: [LUNA, 'off'],
   low: [LUNA, 'high'],
   medium: [TERRA, 'medium'],
-  high: [SOL, 'high'],
+  high: [SOL, 'medium'],
 } as const;
 
 /** Model-first defaults only. Custom cells retain the generic mode transform. */
@@ -143,10 +143,10 @@ export const openaiModePreference = (
         : [TERRA, activity === 'code' ? 'high' : 'medium'];
     return activity && ['explore', 'docs', 'ops'].includes(activity)
       ? [TERRA, 'medium']
-      : [SOL, 'high'];
+      : [TERRA, 'xhigh'];
   }
   if (tier === 'low') return [TERRA, 'medium'];
-  if (tier === 'high') return [SOL, 'xhigh'];
+  if (tier === 'high') return [SOL, 'high'];
   return [
     SOL,
     activity && ['code', 'debug', 'plan', 'review'].includes(activity)

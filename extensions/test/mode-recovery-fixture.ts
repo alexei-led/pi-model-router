@@ -16,7 +16,7 @@ export const recoveryFixtureConfig = {
     auto: {
       mode: 'cost',
       advisor: { models: ['recovery-local/choice'] },
-      high: { model: 'recovery-local/claude-opus-5-6', thinking: 'high' },
+      high: { model: 'recovery-local/claude-opus-5-6', thinking: 'medium' },
       medium: { model: 'recovery-local/claude-sonnet-5-6', thinking: 'medium' },
       low: { model: 'recovery-local/claude-sonnet-5-6', thinking: 'low' },
     },
@@ -28,7 +28,7 @@ export const terraRecoveryFixtureConfig = {
   profiles: {
     auto: {
       ...recoveryFixtureConfig.profiles.auto,
-      high: { model: 'recovery-local/gpt-6.2-sol', thinking: 'high' },
+      high: { model: 'recovery-local/gpt-6.2-sol', thinking: 'medium' },
       medium: { model: 'recovery-local/gpt-6.1-terra', thinking: 'medium' },
       low: { model: 'recovery-local/gpt-6-luna', thinking: 'high' },
     },

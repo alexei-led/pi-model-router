@@ -25,7 +25,7 @@ const ladder = (provider: string) => ({
   micro: { model: `${provider}/gpt-6-luna`, thinking: 'off' },
   low: { model: `${provider}/gpt-6-luna`, thinking: 'high' },
   medium: { model: `${provider}/gpt-6.1-terra`, thinking: 'medium' },
-  high: { model: `${provider}/gpt-6.2-sol`, thinking: 'high' },
+  high: { model: `${provider}/gpt-6.2-sol`, thinking: 'medium' },
 });
 const find = (provider: string, id: string) =>
   ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.3-astra'].includes(id)
@@ -33,7 +33,7 @@ const find = (provider: string, id: string) =>
         provider,
         contextWindow: 500_000,
         thinkingLevelMap: { xhigh: 'xhigh' },
-        // Synthetic Astra price exercises the unchanged cheaper-Sol preference.
+        // Synthetic Astra price for operator-owned routes.
         cost:
           id === 'gpt-6.3-astra'
             ? { input: 3, output: 10, cacheRead: 0.1, cacheWrite: 1 }
@@ -103,7 +103,7 @@ it('resolves aliased default ladders and ignores raw attempts to inject internal
         p: {
           low: { model: 'cheap', thinking: 'high' },
           medium: { model: 'worker', thinking: 'medium' },
-          high: { model: 'strong', thinking: 'high' },
+          high: { model: 'strong', thinking: 'medium' },
         },
       },
     }).config.profiles.p,
@@ -510,7 +510,7 @@ it.each(['missing', 'price', 'context', 'image'] as const)(
     );
     expect(high.attempts[0]).toMatchObject({
       model: 'scope/gpt-6.2-sol',
-      thinking: 'medium',
+      thinking: 'low',
     });
     expect(high.attempts).toHaveLength(1);
   },

@@ -35,43 +35,43 @@ const openaiExpected = {
     ['gpt-6-luna', 'low'],
     ['gpt-6-luna', 'high'],
     ['gpt-6.1-terra', 'high'],
-    ['gpt-6.3-astra', 'high'],
+    ['gpt-6.2-sol', 'medium'],
   ],
   debug: [
     ['gpt-6-luna', 'medium'],
     ['gpt-6-luna', 'high'],
     ['gpt-6.1-terra', 'medium'],
-    ['gpt-6.2-sol', 'xhigh'],
+    ['gpt-6.2-sol', 'medium'],
   ],
   explore: [
     ['gpt-6-luna', 'low'],
     ['gpt-6-luna', 'high'],
     ['gpt-6.1-terra', 'medium'],
-    ['gpt-6.2-sol', 'high'],
+    ['gpt-6.2-sol', 'medium'],
   ],
   plan: [
     ['gpt-6-luna', 'medium'],
     ['gpt-6-luna', 'high'],
     ['gpt-6.2-sol', 'medium'],
-    ['gpt-6.2-sol', 'xhigh'],
+    ['gpt-6.2-sol', 'medium'],
   ],
   review: [
     ['gpt-6-luna', 'medium'],
     ['gpt-6-luna', 'high'],
     ['gpt-6.2-sol', 'medium'],
-    ['gpt-6.2-sol', 'xhigh'],
+    ['gpt-6.2-sol', 'medium'],
   ],
   ops: [
     ['gpt-6-luna', 'low'],
     ['gpt-6-luna', 'high'],
     ['gpt-6.1-terra', 'medium'],
-    ['gpt-6.2-sol', 'high'],
+    ['gpt-6.2-sol', 'medium'],
   ],
   docs: [
     ['gpt-6-luna', 'low'],
     ['gpt-6-luna', 'high'],
     ['gpt-6.1-terra', 'medium'],
-    ['gpt-6.2-sol', 'high'],
+    ['gpt-6.2-sol', 'medium'],
   ],
 };
 
@@ -92,8 +92,8 @@ describe('built-in activity routes', () => {
       expect(profile.high).toMatchObject(genericRoute);
       expect(profile.high?.builtinModes).toBeUndefined();
       expect(profile.activities?.code?.high).toMatchObject({
-        model: 'work/gpt-6.3-astra',
-        thinking: 'high',
+        model: 'work/gpt-6.2-sol',
+        thinking: 'medium',
         activitySource: 'builtin',
       });
     },
@@ -263,13 +263,13 @@ describe('Anthropic activity policy', () => {
       [H, 'medium'],
       [S, 'high'],
       [S, 'high'],
-      [O, 'high'],
+      [O, 'medium'],
     ],
     debug: [
       [H, 'high'],
       [S, 'high'],
       [S, 'medium'],
-      [O, 'xhigh'],
+      [O, 'medium'],
     ],
     explore: [
       [H, 'medium'],
@@ -281,19 +281,19 @@ describe('Anthropic activity policy', () => {
       [H, 'high'],
       [S, 'high'],
       [S, 'medium'],
-      [O, 'xhigh'],
+      [O, 'medium'],
     ],
     review: [
       [H, 'high'],
       [S, 'high'],
       [O, 'medium'],
-      [O, 'xhigh'],
+      [O, 'medium'],
     ],
     ops: [
       [H, 'medium'],
       [H, 'high'],
       [H, 'high'],
-      [O, 'high'],
+      [O, 'medium'],
     ],
     docs: [
       [H, 'medium'],
@@ -400,11 +400,14 @@ describe('preset migration boundaries', () => {
   });
   it.each([
     ['debug', 'medium', 'gpt-6.1-terra'],
-    ['code', 'high', 'gpt-6.3-astra'],
+    ['code', 'high', 'gpt-6.2-sol'],
   ] as const)(
     'excludes unavailable %s/%s and retains the generic route',
     (activity, tier, missing) => {
-      const profile = profileOf(generic());
+      const profile = profileOf({
+        ...generic(),
+        high: { model: 'work/gpt-6.3-astra', thinking: 'high' },
+      });
       const matrix = buildRouteMatrix(
         profile,
         (provider, id) =>
@@ -420,7 +423,7 @@ describe('preset migration boundaries', () => {
       expect(
         matrix.plans.find((plan) => !plan.cell && plan.tier === tier)
           ?.attempts[0].model,
-      ).toBe('work/gpt-6.2-sol');
+      ).toBe(tier === 'high' ? 'work/gpt-6.3-astra' : 'work/gpt-6.2-sol');
     },
   );
   it('uses the generic medium-or-lower baseline over budget despite high preset cells', () => {
@@ -512,12 +515,11 @@ it.each(['openai', 'anthropic'] as const)(
 );
 
 it('does not apply a built-in quality preference if its effort maps to max', () => {
-  const profile = profileOf(generic());
+  const profile = profileOf(generic(), {
+    models: { terra: { model: 'work/gpt-6.1-terra', thinkingLevels: ['max'] } },
+  });
   const find = (provider: string, id: string) =>
-    model(id, {
-      provider,
-      thinkingLevelMap: id === 'gpt-6.2-sol' ? { max: 'max' } : {},
-    });
+    model(id, { provider, thinkingLevelMap: { xhigh: 'xhigh', max: 'max' } });
   const quality = buildRouteMatrix(
     profile,
     find,
@@ -532,9 +534,9 @@ it('does not apply a built-in quality preference if its effort maps to max', () 
     },
   );
   expect(
-    quality.plans.find((plan) => plan.cell === 'code' && plan.tier === 'high')
+    quality.plans.find((plan) => plan.cell === 'code' && plan.tier === 'low')
       ?.attempts[0],
-  ).toMatchObject({ model: 'work/gpt-6.3-astra', thinking: 'high' });
+  ).toMatchObject({ model: 'work/gpt-6-luna', thinking: 'xhigh' });
 });
 
 it('filters built-in cells for image support and context, without changing generic-first baseline selection', () => {

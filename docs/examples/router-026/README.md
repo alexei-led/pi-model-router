@@ -4,7 +4,7 @@ These are standalone **user** configurations, not defaults, migrations or projec
 
 | File | Profiles and intended use |
 | --- | --- |
-| [auto-balanced.json](auto-balanced.json) | `balanced`: **Auto**, balanced mode. Illustrative **operator ratings**, not measurements, benchmarks or recommendations. Replace the `operator*` aliases' `capability` values with your judgments. The generic tiers use Luna, Terra and Sol 6.1. A low-tier docs cell uses Luna at medium effort. |
+| [auto-balanced.json](auto-balanced.json) | `balanced`: **Auto**, balanced mode. Illustrative **operator ratings**, not measurements, benchmarks or recommendations. Replace the `operator*` aliases' `capability` values with your judgments. The generic tiers use Luna, Terra and Sol 6.2. A low-tier docs cell uses Luna at medium effort. |
 | [codex.json](codex.json) | `codex` with the default activity ladder, or `premium-astra` with an explicit high Astra 6.3 cell. |
 | [anthropic.json](anthropic.json) | `anthropic` with activity defaults, or `opus` with Opus 5.6 at high. |
 | [mixed.json](mixed.json) | `mixed`: Shadow with example declarations for plan and credits. Set billing to your own arrangement. The cold credits threshold affects the hypothetical Auto decision, **not** Table execution or the bill. Both providers can see history when you switch. |
