@@ -68,8 +68,7 @@ const isRestoredRouterReply = (
   );
   const change = branch[changeIndex];
   if (
-    !change ||
-    change.type !== 'model_change' ||
+    change?.type !== 'model_change' ||
     change.provider !== 'router' ||
     change.modelId !== savedState.selectedProfile
   )
