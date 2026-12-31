@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.30.1] - 2026-12-31
+
+### Summary
+
+Reduce reasoning effort on built-in high-tier routes and keep the selected model when Pi starts or resumes a session.
+
+### Changes
+
+- Balanced high defaults to Sol/medium or Opus/medium; quality prefers high. OpenAI cost uses Terra/xhigh for hard work and keeps Terra/medium for explore, docs and ops.
+- Keep SDK-selected non-router models and restore the router for a resumed routed reply (#39). On an existing routed branch, Pi cannot distinguish automatic restoration from an SDK creator explicitly choosing the last reply's physical model; both restore the saved router profile.
+
+### Upgrade
+
+Restart Pi or run `/reload`. No configuration migration is required. The previous OpenAI example ladder gains the new cost and quality preferences without changing its configured balanced Sol/high route.
+
+[Full changelog](https://github.com/alexei-led/pi-model-router/compare/v0.30.0...v0.30.1)
+
 ## [0.30.0] - 2026-12-30
 
 ### Summary

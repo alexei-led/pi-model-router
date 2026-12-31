@@ -5,7 +5,7 @@
       "micro": { "model": "anthropic/claude-haiku-5-5", "thinking": "off" },
       "low": { "model": "anthropic/claude-haiku-5-5", "thinking": "low" },
       "medium": { "model": "anthropic/claude-sonnet-5-6", "thinking": "medium" },
-      "high": { "model": "anthropic/claude-opus-5-6", "thinking": "high" }
+      "high": { "model": "anthropic/claude-opus-5-6", "thinking": "medium" }
     },
     "opus": {
       "activityPreset": "off",

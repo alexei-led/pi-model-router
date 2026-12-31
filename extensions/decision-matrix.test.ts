@@ -575,13 +575,10 @@ describe('golden routing decision matrix', () => {
       }
   });
 
-  it('keeps cost no dearer and quality no cheaper except the built-in Astra-to-Sol preference', () => {
+  it('keeps cost no dearer and quality no cheaper', () => {
     for (const { decisions } of rows) {
       expect(atMost(decisions.cost, decisions.balanced)).toBe(true);
-      if (!atMost(decisions.balanced, decisions.quality)) {
-        expect(decisions.balanced.targetModelId).toBe('gpt-6.3-astra');
-        expect(decisions.quality.targetModelId).toBe('gpt-6.2-sol');
-      }
+      expect(atMost(decisions.balanced, decisions.quality)).toBe(true);
     }
   });
 
@@ -620,11 +617,11 @@ describe('golden routing decision matrix', () => {
       }),
     );
     expect(differing).toEqual({
-      'reference/personal': { cells: 245, cost: 137, quality: 121 },
+      'reference/personal': { cells: 245, cost: 137, quality: 136 },
       'reference/work': { cells: 245, cost: 147, quality: 147 },
-      'reference/openai': { cells: 245, cost: 43, quality: 124 },
-      'user/claude': { cells: 245, cost: 138, quality: 121 },
-      'user/openai': { cells: 245, cost: 133, quality: 102 },
+      'reference/openai': { cells: 245, cost: 65, quality: 139 },
+      'user/claude': { cells: 245, cost: 138, quality: 136 },
+      'user/openai': { cells: 245, cost: 133, quality: 117 },
     });
   });
 });

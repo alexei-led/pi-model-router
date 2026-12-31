@@ -1,6 +1,7 @@
 import type { CacheRetention, Context } from '@earendil-works/pi-ai';
 import { convertToLlm, SessionManager } from '@earendil-works/pi-coding-agent';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import defaults from '../model-router.example.json';
 import { normalizeConfig } from './config';
 import { selectEngineRoute } from './engine/selection';
 import { routerReplay } from './observability/replay';
@@ -153,6 +154,88 @@ const replayDecision = (decision: RoutingDecision) => {
 };
 
 describe('profile engine binding', () => {
+  it.each([
+    ['openai', 'cost', 'gpt-6.1-terra', 'xhigh'],
+    ['openai', 'balanced', 'gpt-6.2-sol', 'medium'],
+    ['openai', 'quality', 'gpt-6.2-sol', 'high'],
+    ['personal', 'cost', 'claude-sonnet-5-6', 'medium'],
+    ['personal', 'balanced', 'claude-opus-5-6', 'medium'],
+    ['personal', 'quality', 'claude-opus-5-6', 'high'],
+  ] as const)(
+    'ranks and delegates the default %s hard-debug pair in %s mode',
+    async (profile, mode, targetId, effort) => {
+      const s = fixture();
+      const entries = [
+        ['openai-codex', 'gpt-6-luna', 1],
+        ['openai-codex', 'gpt-6.1-terra', 2],
+        ['openai-codex', 'gpt-6.2-sol', 4],
+        ['openai-codex', 'gpt-6.3-astra', 8],
+        ['anthropic', 'claude-haiku-5-5', 1],
+        ['anthropic', 'claude-sonnet-5-6', 2],
+        ['anthropic', 'claude-opus-5-6', 4],
+      ] as const;
+      s.models.push(
+        ...entries.map(([provider, id, input]) =>
+          model(id, {
+            provider,
+            thinkingLevelMap: { xhigh: 'xhigh' },
+            cost: {
+              input,
+              output: input * 2,
+              cacheRead: input / 10,
+              cacheWrite: 0,
+            },
+          }),
+        ),
+      );
+      const { config, warnings } = normalizeConfig({
+        models: {
+          ...defaults.models,
+          terra: {
+            model: 'openai-codex/gpt-6.1-terra',
+            capability: { medium: 2, xhigh: 3 },
+          },
+          sol: {
+            model: 'openai-codex/gpt-6.2-sol',
+            capability: { medium: 3, high: 3, xhigh: 3 },
+          },
+          strong: {
+            ...defaults.models.strong,
+            capability: { medium: 3, high: 3, xhigh: 3 },
+          },
+          worker: {
+            ...defaults.models.worker,
+            capability: { low: 1, medium: 2, high: 2 },
+          },
+        },
+        profiles: {
+          balanced: {
+            ...defaults.profiles[profile],
+            engine: 'auto',
+            mode,
+            advisor: s.profile.advisor,
+          },
+        },
+      });
+      expect(warnings).toEqual([]);
+      config.advisor = s.config.advisor;
+      s.state.currentConfig = config;
+      Object.assign(s.answer, {
+        tier: 'high',
+        activity: 'debug',
+        phase: 'reason',
+      });
+      expect((await s.turn()).model).toBe(targetId);
+      expect(s.classify).toHaveBeenCalledOnce();
+      expect(s.delegate).toHaveBeenCalledOnce();
+      expect(s.delegate.mock.calls[0]?.[2]?.reasoning).toBe(effort);
+      expect(s.decision()).toMatchObject({ activity: 'debug', mode });
+      expect(s.snapshot().result).toMatchObject({
+        engine: 'auto',
+        reason: 'ranked',
+      });
+    },
+  );
   it.each([
     ['auto', 'produce', 'explicit'],
     ['auto', 'reason', 'reset'],

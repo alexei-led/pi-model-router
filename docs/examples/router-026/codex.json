@@ -6,7 +6,7 @@
       "micro": { "model": "openai-codex/gpt-6-luna", "thinking": "off" },
       "low": { "model": "openai-codex/gpt-6-luna", "thinking": "high" },
       "medium": { "model": "openai-codex/gpt-6.1-terra", "thinking": "medium" },
-      "high": { "model": "openai-codex/gpt-6.2-sol", "thinking": "high" }
+      "high": { "model": "openai-codex/gpt-6.2-sol", "thinking": "medium" }
     },
     "premium-astra": {
       "activityPreset": "off",

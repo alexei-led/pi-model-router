@@ -8,7 +8,7 @@ const ladder = {
   micro: { model: 'work/gpt-6-luna', thinking: 'off' },
   low: { model: 'work/gpt-6-luna', thinking: 'high' },
   medium: { model: 'work/gpt-6.1-terra', thinking: 'medium' },
-  high: { model: 'work/gpt-6.2-sol', thinking: 'high' },
+  high: { model: 'work/gpt-6.2-sol', thinking: 'medium' },
 };
 const find = (provider: string, id: string) =>
   model(id, {
@@ -67,7 +67,7 @@ describe('provider-aware OpenAI targets', () => {
         });
     },
   );
-  it('keeps cost high reasoning on Sol and bounded workers on Terra', () => {
+  it('uses Terra at higher effort only for cost high reasoning', () => {
     for (const activity of [
       undefined,
       'code',
@@ -76,8 +76,8 @@ describe('provider-aware OpenAI targets', () => {
       'review',
     ] as const)
       expect(pair('cost', 'high', activity)).toMatchObject({
-        model: 'work/gpt-6.2-sol',
-        thinking: 'high',
+        model: 'work/gpt-6.1-terra',
+        thinking: 'xhigh',
       });
     for (const activity of ['explore', 'docs', 'ops'] as const)
       expect(pair('cost', 'high', activity)).toMatchObject({

@@ -17,6 +17,7 @@ import {
   DefaultResourceLoader,
   ModelRuntime,
   SessionManager,
+  type SessionStartEvent,
   SettingsManager,
 } from '@earendil-works/pi-coding-agent';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -30,13 +31,22 @@ const fixture = async ({
   compact = capacityProbe,
   declarations,
   targets,
+  physicalStartReason,
+  physicalFresh = false,
+  persistent = false,
+  reopen,
 }: {
   capacityProbe?: boolean;
   compact?: boolean;
   declarations?: RawRouterConfig;
   targets?: ReturnType<typeof model>[];
+  physicalStartReason?: SessionStartEvent['reason'];
+  physicalFresh?: boolean;
+  persistent?: boolean;
+  reopen?: { file: string; reason: 'startup' | 'resume'; explicit: boolean };
 } = {}) => {
-  const cwd = tempDirectory();
+  const resumedManager = reopen ? SessionManager.open(reopen.file) : undefined;
+  const cwd = resumedManager?.getCwd() ?? tempDirectory();
   const config = join(cwd, 'model-router.json');
   writeFileSync(
     config,
@@ -165,7 +175,18 @@ const fixture = async ({
     ],
   });
   await loader.reload();
-  const manager = SessionManager.inMemory(cwd);
+  const manager =
+    resumedManager ??
+    (persistent
+      ? SessionManager.create(cwd, cwd)
+      : SessionManager.inMemory(cwd));
+  if (physicalStartReason)
+    manager.appendCustomEntry('router-state', {
+      ownerSessionId: manager.getSessionId(),
+      enabled: true,
+      selectedProfile: 'auto',
+      timestamp: Date.now(),
+    });
   if (capacityProbe)
     for (const [letter, size] of [
       ['x', 16_000],
@@ -187,6 +208,13 @@ const fixture = async ({
         }),
       );
     }
+  const reason = reopen?.reason ?? physicalStartReason;
+  const initialModel =
+    physicalStartReason || physicalFresh || reopen?.explicit
+      ? required(runtime.getModel('fixture', 'backup'))
+      : reopen
+        ? undefined
+        : model('auto', { provider: 'router', api: 'router-local-api' });
   const { session } = await createAgentSession({
     cwd,
     agentDir: cwd,
@@ -195,10 +223,17 @@ const fixture = async ({
     settingsManager,
     sessionManager: manager,
     noTools: 'builtin',
-    model: model('auto', { provider: 'router', api: 'router-local-api' }),
+    ...(initialModel ? { model: initialModel } : {}),
+    ...(reason ? { sessionStartEvent: { type: 'session_start', reason } } : {}),
   });
+  const modelBeforeBind = session.model;
   onTestFinished(() => session.dispose());
-  await session.bindExtensions({ mode: 'tui' });
+  await session.bindExtensions({
+    mode: 'tui',
+    onError: (error) => {
+      throw new Error(error.error);
+    },
+  });
   const reload = async (failure = false) => {
     if (failure) writeFileSync(config, '{ malformed');
     await session.prompt('/router reload');
@@ -226,6 +261,7 @@ const fixture = async ({
     manager,
     session,
     runtime,
+    modelBeforeBind,
     register,
     reload,
     settle,
@@ -235,6 +271,88 @@ const fixture = async ({
     delegatedOptions: () => generate.mock.calls.at(-1)?.[2],
   };
 };
+
+it('keeps a fresh SDK child on its creator-selected physical model', async () => {
+  const s = await fixture({ physicalFresh: true });
+  const first = s.session.prompt('child request');
+  await s.ready;
+  s.settle();
+  await first;
+  expect(s.session.model).toMatchObject({ provider: 'fixture', id: 'backup' });
+  expect(s.calls()).toEqual(['backup']);
+});
+
+it.each([
+  ['startup', 'restore'],
+  ['resume', 'restore'],
+  ['startup', 'sdk'],
+  ['resume', 'sdk'],
+  ['startup', 'manual'],
+  ['resume', 'manual'],
+] as const)(
+  'reopens a real routed reply on %s with selection %s',
+  async (reason, selection) => {
+    const s = await fixture({ persistent: true });
+    const first = s.session.prompt('routed request');
+    await s.ready;
+    s.settle();
+    await first;
+    if (selection === 'manual')
+      await s.session.setModel(required(s.runtime.getModel('fixture', 'base')));
+    const file = required(s.manager.getSessionFile());
+    s.session.dispose();
+    const resumed = await fixture({
+      reopen: { file, reason, explicit: selection === 'sdk' },
+    });
+    const physical = {
+      provider: 'fixture',
+      id: selection === 'sdk' ? 'backup' : 'base',
+    };
+    expect(resumed.modelBeforeBind).toMatchObject(physical);
+    const selected =
+      selection === 'restore' ? { provider: 'router', id: 'auto' } : physical;
+    expect(resumed.session.model).toMatchObject(selected);
+    const next = resumed.session.prompt('maxthink after reopening');
+    await resumed.ready;
+    resumed.settle();
+    await next;
+    expect(resumed.session.model).toMatchObject(selected);
+    expect(resumed.calls()).toEqual([
+      selection === 'manual' ? 'base' : 'backup',
+    ]);
+  },
+);
+
+it.each(['startup', 'resume'] as const)(
+  'keeps the SDK-selected physical model on %s despite saved router state',
+  async (physicalStartReason) => {
+    const s = await fixture({ physicalStartReason });
+    expect(s.session.model).toMatchObject({
+      provider: 'fixture',
+      id: 'backup',
+    });
+    const first = s.session.prompt('physical request');
+    await s.ready;
+    s.settle();
+    await first;
+
+    await s.session.reload();
+    await s.session.prompt('after native reload');
+    expect(s.session.model).toMatchObject({
+      provider: 'fixture',
+      id: 'backup',
+    });
+    await s.session.setModel(required(s.runtime.getModel('router', 'auto')));
+    await s.session.prompt('after selecting router');
+    await s.session.setModel(required(s.runtime.getModel('fixture', 'backup')));
+    await s.session.prompt('after selecting a physical model');
+    expect(s.session.model).toMatchObject({
+      provider: 'fixture',
+      id: 'backup',
+    });
+    expect(s.calls()).toEqual(['backup', 'backup', 'base', 'backup']);
+  },
+);
 
 it.each([
   ['retirement', 'failed'],

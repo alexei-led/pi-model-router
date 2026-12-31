@@ -49,8 +49,11 @@ For example, `openai-codex-work` never becomes `openai-codex-personal`.
 The router does not inspect credentials or attest which account a backend uses.
 
 **Upgrade notice:** recognized existing profiles receive defaults on reload.
-Defaults can introduce models not previously named in the profile, including Terra for old OpenAI profiles and Haiku 5.6 for a legacy Haiku 4.5 profile. OpenAI medium activity cells use Terra/high for code, Sol/medium for plan/review, and Terra/medium for debug/explore/docs/ops; low activity cells use Luna/high and high code uses Astra/high. Anthropic medium debug and plan use Sonnet/medium. Mode-aware preferences can choose Terra or Sol before raising effort; see [mode ownership and precedence](routing-modes.md#openai-default-preferences).
-They can increase spending, even if the old profile used only a cheap model.
+Defaults can introduce models not previously named in the profile, including
+Terra for old OpenAI profiles and Haiku 5.5 for a legacy Haiku 4.5 profile.
+See the [mode preferences and ownership rules](routing-modes.md#openai-default-preferences)
+for the high-tier defaults and which declarations they can affect.
+Presets can increase spending if your old profile used only a cheap model.
 Files are not rewritten. Use the opt-out below to retain tier-only behavior.
 
 ## Understand the display
@@ -236,7 +239,8 @@ The soft budget skips advice and prefers eligible medium-or-lower tiers. It is n
 ## Why these defaults?
 
 They are **derived starting policies**, not vendor-prescribed routing tables or measured quality equivalence.
-The complete mappings, effort controls and limitations are covered in the
+The [high-tier effort study](research/2026-12-31-high-tier-effort.md) explains the
+current high-tier settings. Earlier mappings and their limits are covered in the
 [Sol 6.2 policy evidence](research/2026-11-18-sol-defaults.md),
 [Terra policy evidence](research/2026-10-27-terra-defaults.md) and the earlier
 [activity model-card evidence](research/2026-10-25-activity-presets.md).

@@ -21,7 +21,7 @@ With the new example ladder, the generic preferences are:
 | micro  | Luna / off     | Luna / off     | Luna / off     |
 | low    | Luna / medium  | Luna / high    | Terra / medium |
 | medium | Terra / medium | Terra / medium | Sol / medium   |
-| high   | Sol / high     | Sol / high     | Sol / xhigh    |
+| high   | Terra / xhigh  | Sol / medium   | Sol / high     |
 
 Luna is `gpt-6-luna`, Terra is `gpt-6.1-terra`, and Sol is `gpt-6.2-sol`.
 The exact configured provider ID is preserved. Availability under one provider
@@ -29,11 +29,10 @@ does not establish availability under another.
 
 Built-in activities use the same low row. Medium/balanced and medium/cost
 use Terra/high for code, Sol/medium for plan/review, and Terra/medium for
-debug/explore/docs/ops. High/cost uses Sol/high for code/debug/plan/review and
-Terra/medium for source-grounded explore/docs or bounded ops.
-Medium/quality uses Sol/high for code/debug/plan/review, otherwise Sol/medium.
-High/balanced uses Astra/high for code, Sol/xhigh for debug/plan/review, and Sol/high for explore/docs/ops.
-High/quality is Sol/xhigh. Existing micro activity pairs stay unchanged.
+debug/explore/docs/ops. Medium/quality uses Sol/high for code/debug/plan/review,
+otherwise Sol/medium. Built-in high activity cells use the generic high row
+above, except cost keeps Terra/medium for explore, docs and ops.
+Existing micro activity pairs stay unchanged.
 The [generated mode table](mode-preferences.md) lists every activity cell.
 
 These are **model-first, mode-aware defaults**, not the old effort-first quality
@@ -42,9 +41,11 @@ transform. They apply only to default-owned cells:
 - Recognized OpenAI built-in activity cells receive the new preferences on reload.
 - Generic cells receive them only with `activityPreset: "auto"` and a homogeneous
   profile whose entire configured generic ladder matches the balanced example
-  above, after alias resolution. Partial matching ladders are supported; they
-  can introduce a preferred model not named in another tier.
-- Generic declarations are not rewritten. An old/custom ladder keeps its
+  above, after alias resolution. The previous example with Sol/high in the
+  high tier also matches, and keeps Sol/high in balanced. Partial matching
+  ladders are supported; they can introduce a preferred model not named in
+  another tier.
+- Generic declarations are not rewritten. Other custom ladders keep their
   generic mode transform. Explicit activity cells, including thinking-only
   cells, never receive built-in mode alternatives. `null` uses the generic cell.
   Session cell edits remove built-in alternatives from that cell.
@@ -88,7 +89,9 @@ pair; it does not raise an effort setting inside a cell.
 | `quality`  | Raise effort one step. If no higher supported effort exists, try the next tier's route. Do not use a high-source tier lever over budget. |
 
 Anthropic presets and arbitrary/custom/mixed providers retain this behavior;
-the router never inserts Terra into them. For exact `claude-haiku-5-5`, automatic
+the router never inserts Terra into them. The built-in Anthropic high activity
+cells use Opus/medium in balanced, so quality steps to Opus/high when
+supported. For exact `claude-haiku-5-5`, automatic
 quality keeps high rather than promoting it to xhigh; only medium ops can promote
 high to xhigh. Explicit higher efforts, pins and effort overrides remain valid.
 This preference does not apply to other models or provider effort enums.
@@ -237,7 +240,7 @@ Advice, a switch-cost hold or temporary recovery can also change the result.
 ## Recover from a failing cost route
 
 Cost mode can keep the logical tier `high` while using a cheaper physical model.
-For example, OpenAI `high + ops` prefers Terra/medium instead of its balanced Sol/high pair.
+For example, OpenAI `high + ops` prefers Terra/medium instead of its balanced Sol/medium pair.
 Ordinary one-tier escalation cannot move above high.
 
 The router now restores the **balanced high cell** after the existing failure trigger:

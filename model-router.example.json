@@ -65,7 +65,7 @@
       "baselineTier": "medium",
       "high": {
         "model": "strong",
-        "thinking": "high"
+        "thinking": "medium"
       },
       "medium": {
         "model": "worker",
@@ -103,7 +103,7 @@
       },
       "high": {
         "model": "strong",
-        "thinking": "high"
+        "thinking": "medium"
       },
       "medium": {
         "model": "fast",
@@ -135,7 +135,7 @@
       },
       "high": {
         "model": "openai-codex/gpt-6.2-sol",
-        "thinking": "high"
+        "thinking": "medium"
       }
     }
   }

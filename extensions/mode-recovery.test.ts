@@ -4,11 +4,12 @@ import { normalizeConfig } from './config';
 import { prepareRouterRequest } from './provider-request';
 import { createProviderTurnCache } from './provider-turns';
 import { message, model, required } from './test/fixtures';
-import type {
-  RouterActivity,
-  RouterMode,
-  RouterThinkingByTier,
-  RouterTier,
+import {
+  ROUTER_ACTIVITIES,
+  type RouterActivity,
+  type RouterMode,
+  type RouterThinkingByTier,
+  type RouterTier,
 } from './types';
 
 const scenario = async (openai = false, activity: RouterActivity = 'ops') => {
@@ -21,7 +22,7 @@ const scenario = async (openai = false, activity: RouterActivity = 'ops') => {
         baselineTier: 'high',
         high: {
           model: openai ? 'scope/gpt-6.2-sol' : 'scope/claude-opus-5-6',
-          thinking: 'high',
+          thinking: 'medium',
         },
         medium: {
           model: openai ? 'scope/gpt-6.1-terra' : 'scope/claude-sonnet-5-6',
@@ -243,25 +244,23 @@ const scenario = async (openai = false, activity: RouterActivity = 'ops') => {
 };
 
 describe('cost-mode failure recovery', () => {
-  it.each(['debug', 'review', 'plan', 'explore', 'ops', 'docs'] as const)(
+  it.each(ROUTER_ACTIVITIES)(
     'recovers discounted cost/high %s to its immutable balanced Sol cell without renewing indefinitely',
     async (activity) => {
       const f = await scenario(true, activity);
+      const costEffort = ['explore', 'ops', 'docs'].includes(activity)
+        ? 'medium'
+        : 'xhigh';
       expect(f.current().decision).toMatchObject({
-        targetModelId: ['debug', 'plan', 'review'].includes(activity)
-          ? 'gpt-6.2-sol'
-          : 'gpt-6.1-terra',
-        thinking: ['debug', 'plan', 'review'].includes(activity)
-          ? 'high'
-          : 'medium',
+        targetModelId: 'gpt-6.1-terra',
+        thinking: costEffort,
+        modeLever: 'model',
         tier: 'high',
       });
       const recovered = await f.next('bash', true);
       expect(recovered.decision).toMatchObject({
         targetModelId: 'gpt-6.2-sol',
-        thinking: ['debug', 'plan', 'review'].includes(activity)
-          ? 'xhigh'
-          : 'high',
+        thinking: 'medium',
         costRecovery: true,
         tier: 'high',
       });
@@ -272,11 +271,10 @@ describe('cost-mode failure recovery', () => {
         true,
       );
       const expired = await f.user('expired hold');
-      expect(expired.decision.targetModelId).toBe(
-        ['debug', 'plan', 'review'].includes(activity)
-          ? 'gpt-6.2-sol'
-          : 'gpt-6.1-terra',
-      );
+      expect(expired.decision).toMatchObject({
+        targetModelId: 'gpt-6.1-terra',
+        thinking: costEffort,
+      });
       expect(expired.decision.costRecovery).not.toBe(true);
     },
   );
@@ -288,19 +286,6 @@ describe('cost-mode failure recovery', () => {
       expect((await f.next('bash', true)).decision.costRecovery).not.toBe(true);
     },
   );
-
-  it('recovers the balanced Astra high code cell from cost Sol', async () => {
-    const f = await scenario(true, 'code');
-    expect(f.current().decision).toMatchObject({
-      targetModelId: 'gpt-6.2-sol',
-      thinking: 'high',
-      modeLever: 'model',
-    });
-    expect((await f.next('bash', true)).decision).toMatchObject({
-      targetModelId: 'gpt-6.3-astra',
-      costRecovery: true,
-    });
-  });
 
   it('restores the balanced high cell and keeps native tool continuations on that immutable plan', async () => {
     const f = await scenario();
@@ -315,7 +300,7 @@ describe('cost-mode failure recovery', () => {
       activity: 'ops',
       routeCell: 'ops',
       targetModelId: 'claude-opus-5-6',
-      thinking: 'high',
+      thinking: 'medium',
       mode: 'cost',
       reasonCode: 'cost-recovery',
       costRecovery: true,
