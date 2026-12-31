@@ -733,16 +733,17 @@ const routerExtension = (pi: ExtensionAPI) => {
     const hasExplicitStartupModel =
       startReason === 'startup' && hasExplicitCliModel();
 
+    // Pi's active physical model may come from the SDK, not just CLI flags.
+    const physicalModel =
+      ctx.model?.provider === 'router' ? undefined : ctx.model;
     routerEnabled = ctx.model?.provider === 'router';
     selectedProfile =
       ctx.model?.provider === 'router'
         ? resolveProfileName(currentConfig, ctx.model.id)
         : resolveProfileName(currentConfig, selectedProfile);
     engineOverride = undefined;
-    lastNonRouterModel =
-      ctx.model && ctx.model.provider !== 'router'
-        ? `${ctx.model.provider}/${ctx.model.id}`
-        : lastNonRouterModel;
+    if (physicalModel)
+      lastNonRouterModel = `${physicalModel.provider}/${physicalModel.id}`;
     const savedState = restoreBranchState(
       ctx,
       startReason !== 'fork' && startReason !== 'new',
@@ -757,8 +758,11 @@ const routerExtension = (pi: ExtensionAPI) => {
         currentConfig,
         savedState.selectedProfile,
       );
-      routerEnabled = savedState.enabled && selectedProfile !== undefined;
-      lastNonRouterModel = savedState.lastNonRouterModel ?? lastNonRouterModel;
+      routerEnabled =
+        !physicalModel && savedState.enabled && selectedProfile !== undefined;
+      if (!physicalModel)
+        lastNonRouterModel =
+          savedState.lastNonRouterModel ?? lastNonRouterModel;
     } else if (
       ctx.model?.provider === 'router' &&
       (startReason === 'startup' || startReason === 'new') &&

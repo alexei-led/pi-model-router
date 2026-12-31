@@ -17,6 +17,7 @@ import {
   DefaultResourceLoader,
   ModelRuntime,
   SessionManager,
+  type SessionStartEvent,
   SettingsManager,
 } from '@earendil-works/pi-coding-agent';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -30,11 +31,13 @@ const fixture = async ({
   compact = capacityProbe,
   declarations,
   targets,
+  physicalStartReason,
 }: {
   capacityProbe?: boolean;
   compact?: boolean;
   declarations?: RawRouterConfig;
   targets?: ReturnType<typeof model>[];
+  physicalStartReason?: SessionStartEvent['reason'];
 } = {}) => {
   const cwd = tempDirectory();
   const config = join(cwd, 'model-router.json');
@@ -166,6 +169,13 @@ const fixture = async ({
   });
   await loader.reload();
   const manager = SessionManager.inMemory(cwd);
+  if (physicalStartReason)
+    manager.appendCustomEntry('router-state', {
+      ownerSessionId: manager.getSessionId(),
+      enabled: true,
+      selectedProfile: 'auto',
+      timestamp: Date.now(),
+    });
   if (capacityProbe)
     for (const [letter, size] of [
       ['x', 16_000],
@@ -195,10 +205,25 @@ const fixture = async ({
     settingsManager,
     sessionManager: manager,
     noTools: 'builtin',
-    model: model('auto', { provider: 'router', api: 'router-local-api' }),
+    ...(physicalStartReason
+      ? {
+          model: required(runtime.getModel('fixture', 'backup')),
+          sessionStartEvent: {
+            type: 'session_start',
+            reason: physicalStartReason,
+          },
+        }
+      : {
+          model: model('auto', { provider: 'router', api: 'router-local-api' }),
+        }),
   });
   onTestFinished(() => session.dispose());
-  await session.bindExtensions({ mode: 'tui' });
+  await session.bindExtensions({
+    mode: 'tui',
+    onError: (error) => {
+      throw new Error(error.error);
+    },
+  });
   const reload = async (failure = false) => {
     if (failure) writeFileSync(config, '{ malformed');
     await session.prompt('/router reload');
@@ -235,6 +260,37 @@ const fixture = async ({
     delegatedOptions: () => generate.mock.calls.at(-1)?.[2],
   };
 };
+
+it.each(['startup', 'resume'] as const)(
+  'keeps the SDK-selected physical model on %s despite saved router state',
+  async (physicalStartReason) => {
+    const s = await fixture({ physicalStartReason });
+    expect(s.session.model).toMatchObject({
+      provider: 'fixture',
+      id: 'backup',
+    });
+    const first = s.session.prompt('physical request');
+    await s.ready;
+    s.settle();
+    await first;
+
+    await s.session.reload();
+    await s.session.prompt('after native reload');
+    expect(s.session.model).toMatchObject({
+      provider: 'fixture',
+      id: 'backup',
+    });
+    await s.session.setModel(required(s.runtime.getModel('router', 'auto')));
+    await s.session.prompt('after selecting router');
+    await s.session.setModel(required(s.runtime.getModel('fixture', 'backup')));
+    await s.session.prompt('after selecting a physical model');
+    expect(s.session.model).toMatchObject({
+      provider: 'fixture',
+      id: 'backup',
+    });
+    expect(s.calls()).toEqual(['backup', 'backup', 'base', 'backup']);
+  },
+);
 
 it.each([
   ['retirement', 'failed'],

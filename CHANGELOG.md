@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Keep Pi's active non-router model on startup, resume and reload, including models set by SDK session creators (#39).
+
 ## [0.30.0] - 2026-12-30
 
 ### Summary
