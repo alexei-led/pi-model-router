@@ -935,10 +935,14 @@ A mode override survives resume, not `/new`. Adaptive switch session overrides
 reset on reload or session replacement; put durable policy in configuration.
 Debug collection retains the last 50 generation/review observations. Usage separates generation decisions from terminal classifier diagnostics and deduplicates classifier IDs, including reviews that expired or did not apply. Turning collection off preserves existing history and the latest decision.
 
-An explicit startup `--model` takes priority. If Pi starts, resumes or reloads
-with a non-router model, the router keeps that model, including one supplied
-through the SDK's `createAgentSession({ model })`. Saved router settings do not
-switch it back to a router profile. Select a router profile to resume routing.
+An explicit startup `--model` takes priority. A fresh SDK session keeps its
+creator's non-router model. On startup or resume, if the latest model change
+selected the router and Pi supplies the physical model of a later assistant
+reply, the router restores the saved profile. Pi does not expose whether that
+same physical model was explicitly supplied by an SDK creator; those cases are
+indistinguishable and restore the router. A different SDK-selected model or a
+later non-router model change stays selected. Reload keeps an active non-router
+model.
 When Pi starts on the router provider, a resumed branch uses its saved profile;
 a new session uses the last profile.
 A restored router snapshot does not restore a server cache.

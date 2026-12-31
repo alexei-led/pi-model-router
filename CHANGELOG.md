@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Keep Pi's active non-router model on startup, resume and reload, including models set by SDK session creators (#39).
+- Preserve creator-selected non-router models (#39), while restoring an enabled router profile when Pi resumes its physical reply. An SDK creator choosing that same reply model on the old branch is ambiguous; see the user guide.
 - Use less effort in built-in high routes: balanced uses Sol/medium or Opus/medium, and quality prefers high effort. OpenAI cost uses Terra/xhigh for hard work and keeps Terra/medium for explore, docs and ops. Explicit routes are unchanged.
 
 ## [0.30.0] - 2026-12-30

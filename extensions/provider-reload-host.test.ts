@@ -32,14 +32,21 @@ const fixture = async ({
   declarations,
   targets,
   physicalStartReason,
+  physicalFresh = false,
+  persistent = false,
+  reopen,
 }: {
   capacityProbe?: boolean;
   compact?: boolean;
   declarations?: RawRouterConfig;
   targets?: ReturnType<typeof model>[];
   physicalStartReason?: SessionStartEvent['reason'];
+  physicalFresh?: boolean;
+  persistent?: boolean;
+  reopen?: { file: string; reason: 'startup' | 'resume'; explicit: boolean };
 } = {}) => {
-  const cwd = tempDirectory();
+  const resumedManager = reopen ? SessionManager.open(reopen.file) : undefined;
+  const cwd = resumedManager?.getCwd() ?? tempDirectory();
   const config = join(cwd, 'model-router.json');
   writeFileSync(
     config,
@@ -168,7 +175,11 @@ const fixture = async ({
     ],
   });
   await loader.reload();
-  const manager = SessionManager.inMemory(cwd);
+  const manager =
+    resumedManager ??
+    (persistent
+      ? SessionManager.create(cwd, cwd)
+      : SessionManager.inMemory(cwd));
   if (physicalStartReason)
     manager.appendCustomEntry('router-state', {
       ownerSessionId: manager.getSessionId(),
@@ -197,6 +208,13 @@ const fixture = async ({
         }),
       );
     }
+  const reason = reopen?.reason ?? physicalStartReason;
+  const initialModel =
+    physicalStartReason || physicalFresh || reopen?.explicit
+      ? required(runtime.getModel('fixture', 'backup'))
+      : reopen
+        ? undefined
+        : model('auto', { provider: 'router', api: 'router-local-api' });
   const { session } = await createAgentSession({
     cwd,
     agentDir: cwd,
@@ -205,18 +223,10 @@ const fixture = async ({
     settingsManager,
     sessionManager: manager,
     noTools: 'builtin',
-    ...(physicalStartReason
-      ? {
-          model: required(runtime.getModel('fixture', 'backup')),
-          sessionStartEvent: {
-            type: 'session_start',
-            reason: physicalStartReason,
-          },
-        }
-      : {
-          model: model('auto', { provider: 'router', api: 'router-local-api' }),
-        }),
+    ...(initialModel ? { model: initialModel } : {}),
+    ...(reason ? { sessionStartEvent: { type: 'session_start', reason } } : {}),
   });
+  const modelBeforeBind = session.model;
   onTestFinished(() => session.dispose());
   await session.bindExtensions({
     mode: 'tui',
@@ -251,6 +261,7 @@ const fixture = async ({
     manager,
     session,
     runtime,
+    modelBeforeBind,
     register,
     reload,
     settle,
@@ -260,6 +271,57 @@ const fixture = async ({
     delegatedOptions: () => generate.mock.calls.at(-1)?.[2],
   };
 };
+
+it('keeps a fresh SDK child on its creator-selected physical model', async () => {
+  const s = await fixture({ physicalFresh: true });
+  const first = s.session.prompt('child request');
+  await s.ready;
+  s.settle();
+  await first;
+  expect(s.session.model).toMatchObject({ provider: 'fixture', id: 'backup' });
+  expect(s.calls()).toEqual(['backup']);
+});
+
+it.each([
+  ['startup', 'restore'],
+  ['resume', 'restore'],
+  ['startup', 'sdk'],
+  ['resume', 'sdk'],
+  ['startup', 'manual'],
+  ['resume', 'manual'],
+] as const)(
+  'reopens a real routed reply on %s with selection %s',
+  async (reason, selection) => {
+    const s = await fixture({ persistent: true });
+    const first = s.session.prompt('routed request');
+    await s.ready;
+    s.settle();
+    await first;
+    if (selection === 'manual')
+      await s.session.setModel(required(s.runtime.getModel('fixture', 'base')));
+    const file = required(s.manager.getSessionFile());
+    s.session.dispose();
+    const resumed = await fixture({
+      reopen: { file, reason, explicit: selection === 'sdk' },
+    });
+    const physical = {
+      provider: 'fixture',
+      id: selection === 'sdk' ? 'backup' : 'base',
+    };
+    expect(resumed.modelBeforeBind).toMatchObject(physical);
+    const selected =
+      selection === 'restore' ? { provider: 'router', id: 'auto' } : physical;
+    expect(resumed.session.model).toMatchObject(selected);
+    const next = resumed.session.prompt('maxthink after reopening');
+    await resumed.ready;
+    resumed.settle();
+    await next;
+    expect(resumed.session.model).toMatchObject(selected);
+    expect(resumed.calls()).toEqual([
+      selection === 'manual' ? 'base' : 'backup',
+    ]);
+  },
+);
 
 it.each(['startup', 'resume'] as const)(
   'keeps the SDK-selected physical model on %s despite saved router state',

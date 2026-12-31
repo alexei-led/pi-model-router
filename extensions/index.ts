@@ -55,6 +55,39 @@ const hasExplicitCliModel = () =>
     .slice(2)
     .some((arg) => arg === '--model' || arg.startsWith('--model='));
 
+/** Pi may restore the last physical reply instead of our non-virtual router model. */
+const isRestoredRouterReply = (
+  ctx: ExtensionContext,
+  savedState: RouterPersistedState | undefined,
+): boolean => {
+  if (!savedState?.enabled || !savedState.selectedProfile || !ctx.model)
+    return false;
+  const branch = ctx.sessionManager.getBranch();
+  const changeIndex = branch.findLastIndex(
+    (entry) => entry.type === 'model_change',
+  );
+  const change = branch[changeIndex];
+  if (
+    !change ||
+    change.type !== 'model_change' ||
+    change.provider !== 'router' ||
+    change.modelId !== savedState.selectedProfile
+  )
+    return false;
+  const reply = branch.findLast(
+    (entry, index) =>
+      index > changeIndex &&
+      entry.type === 'message' &&
+      entry.message.role === 'assistant',
+  );
+  return (
+    reply?.type === 'message' &&
+    reply.message.role === 'assistant' &&
+    reply.message.provider === ctx.model.provider &&
+    reply.message.model === ctx.model.id
+  );
+};
+
 /** Resolve a logical router selection only through a matching completed branch reply. */
 const previousPhysicalModel = (
   ctx: ExtensionContext,
@@ -742,13 +775,19 @@ const routerExtension = (pi: ExtensionAPI) => {
         ? resolveProfileName(currentConfig, ctx.model.id)
         : resolveProfileName(currentConfig, selectedProfile);
     engineOverride = undefined;
-    if (physicalModel)
-      lastNonRouterModel = `${physicalModel.provider}/${physicalModel.id}`;
     const savedState = restoreBranchState(
       ctx,
       startReason !== 'fork' && startReason !== 'new',
       hasExplicitStartupModel,
     );
+
+    const restoredReply =
+      !!physicalModel &&
+      !hasExplicitStartupModel &&
+      (startReason === 'startup' || startReason === 'resume') &&
+      isRestoredRouterReply(ctx, savedState);
+    if (physicalModel && !restoredReply)
+      lastNonRouterModel = `${physicalModel.provider}/${physicalModel.id}`;
 
     await actions.ensureValidActiveRouterProfile(ctx);
     if (restoringEpoch !== requestEpoch || !ownsContext(ctx)) return;
@@ -759,8 +798,10 @@ const routerExtension = (pi: ExtensionAPI) => {
         savedState.selectedProfile,
       );
       routerEnabled =
-        !physicalModel && savedState.enabled && selectedProfile !== undefined;
-      if (!physicalModel)
+        (!physicalModel || restoredReply) &&
+        savedState.enabled &&
+        selectedProfile !== undefined;
+      if (!physicalModel || restoredReply)
         lastNonRouterModel =
           savedState.lastNonRouterModel ?? lastNonRouterModel;
     } else if (
